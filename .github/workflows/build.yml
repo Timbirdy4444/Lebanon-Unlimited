@@ -1,4 +1,4 @@
-name: Build Lebanon Unlimited v0.1
+name: Build Lebanon Unlimited v0.2
 on:
   workflow_dispatch:
   push:
@@ -15,7 +15,7 @@ jobs:
         shell: bash
         run: |
           cat > game.c <<'LBU_SOURCE_EOF'
-          /* Lebanon Unlimited 0.1 - original offline PSP driving prototype. */
+          /* Lebanon Unlimited 0.2 - original offline PSP driving prototype. */
           #include <pspkernel.h>
           #include <pspdisplay.h>
           #include <pspctrl.h>
@@ -69,7 +69,7 @@ jobs:
           static void callbacks(void){int th=sceKernelCreateThread("Callbacks",callback_thread,0x11,0x1000,PSP_THREAD_ATTR_USER,0);if(th>=0)sceKernelStartThread(th,0,0);}
           static int audio_thread(SceSize a,void*b){(void)a;(void)b;static short __attribute__((aligned(64))) samples[2048];int ch=sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL,1024,PSP_AUDIO_FORMAT_STEREO);if(ch<0)return 0;float phase=0;while(running){float f=audioRPM/60.f*2.f/44100.f;int active=engineon;for(int i=0;i<1024;i++){phase+=f;if(phase>=1)phase-=1;float t=1-4*fabsf(phase-.5f);short v=active?(short)(t*1400+(phase<.18f?450:-100)):0;samples[i*2]=samples[i*2+1]=v;}if(sceAudioOutputBlocking(ch,PSP_AUDIO_VOLUME_MAX/2,samples)<0)break;}sceAudioChRelease(ch);return 0;}
           static int readat(uint32_t offset,void*p,size_t n){return fseek(mapfile,(long)offset,SEEK_SET)==0&&fread(p,1,n,mapfile)==n;}
-          static int openmap(const char *arg){char path[512];mapfile=fopen("world.dat","rb");if(!mapfile&&arg&&strlen(arg)<sizeof(path)-12){strcpy(path,arg);char *s=strrchr(path,'/');if(s){strcpy(s+1,"world.dat");mapfile=fopen(path,"rb");}}if(!mapfile)mapfile=fopen("ms0:/PSP/GAME/LebanonUnlimited01/world.dat","rb");if(!mapfile){strcpy(err,"WORLD.DAT MISSING - COPY ENTIRE GAME FOLDER");return 0;}if(fread(&head,sizeof(head),1,mapfile)!=1||memcmp(head.magic,"LBU1",4)||head.nmap>30000||fread(idx,sizeof(idx),1,mapfile)!=1){strcpy(err,"INVALID MAP DATA");return 0;}overview=malloc(head.nmap*sizeof(Line));if(!overview||fread(overview,sizeof(Line),head.nmap,mapfile)!=head.nmap){strcpy(err,"COULD NOT READ MAP OVERVIEW");return 0;}for(int i=0;i<9;i++)tiles[i].id=-1;return 1;}
+          static int openmap(const char *arg){char path[512];mapfile=fopen("world.dat","rb");if(!mapfile&&arg&&strlen(arg)<sizeof(path)-12){strcpy(path,arg);char *s=strrchr(path,'/');if(s){strcpy(s+1,"world.dat");mapfile=fopen(path,"rb");}}if(!mapfile)mapfile=fopen("ms0:/PSP/GAME/LebanonUnlimited02/world.dat","rb");if(!mapfile){strcpy(err,"WORLD.DAT MISSING - COPY ENTIRE GAME FOLDER");return 0;}if(fread(&head,sizeof(head),1,mapfile)!=1||memcmp(head.magic,"LBU1",4)||head.nmap>30000||fread(idx,sizeof(idx),1,mapfile)!=1){strcpy(err,"INVALID MAP DATA");return 0;}overview=malloc(head.nmap*sizeof(Line));if(!overview||fread(overview,sizeof(Line),head.nmap,mapfile)!=head.nmap){strcpy(err,"COULD NOT READ MAP OVERVIEW");return 0;}for(int i=0;i<9;i++)tiles[i].id=-1;return 1;}
           static void free_tile(Tile*t){free(t->roads);free(t->buildings);memset(t,0,sizeof(*t));t->id=-1;}
           static int load_tile(Tile*t,int id){Index d=idx[id];t->id=id;if(d.nr>8000||d.nb>8000)return 0;if(d.nr){t->roads=malloc(d.nr*sizeof(Road));if(!t->roads||!readat(d.ro,t->roads,d.nr*sizeof(Road)))return 0;t->nr=d.nr;}if(d.nb){t->buildings=malloc(d.nb*sizeof(Building));if(!t->buildings||!readat(d.bo,t->buildings,d.nb*sizeof(Building)))return 0;t->nb=d.nb;}return 1;}
           static int update_tiles(void){int cx=(int)clamp(x/TILE,0,49),cz=(int)clamp(z/TILE,0,49);if(cx==loadcx&&cz==loadcz)return 1;int want[9],n=0;for(int j=cz-1;j<=cz+1;j++)for(int i=cx-1;i<=cx+1;i++)if(i>=0&&j>=0&&i<GRID&&j<GRID)want[n++]=j*GRID+i;for(int k=0;k<9;k++){int keep=0;for(int i=0;i<n;i++)if(tiles[k].id==want[i])keep=1;if(!keep)free_tile(&tiles[k]);}for(int i=0;i<n;i++){int found=0;for(int k=0;k<9;k++)if(tiles[k].id==want[i])found=1;if(found)continue;for(int k=0;k<9;k++)if(tiles[k].id<0){if(!load_tile(&tiles[k],want[i])){free_tile(&tiles[k]);strcpy(err,"MAP TILE READ FAILED");return 0;}break;}}loadcx=cx;loadcz=cz;return 1;}
@@ -97,7 +97,7 @@ jobs:
           static void line2(float a,float b,float c,float d,float w,uint32_t col){float dx=c-a,dy=d-b,l=sqrtf(dx*dx+dy*dy);if(l<.01f)return;float sx=-dy/l*w*.5f,sy=dx/l*w*.5f;Vertex p=v(a+sx,b+sy,0,col),q=v(c+sx,d+sy,0,col),r=v(c-sx,d-sy,0,col),s=v(a-sx,b-sy,0,col);ht(p,q,r);ht(p,r,s);}
           static uint32_t white=0xfff2f2f2,accent=0xffe3ca4d,dim=0xff9b9b9b;
           static void hud(void){char buf[100];rect(0,0,W,26,C(19,26,33));snprintf(buf,sizeof(buf),"%.0f MPH   LIMIT %.0f   %s",fabsf(speed)*2.236936f,roadmph,roaddist>roadwidth*.6f+1?"OFF ROAD":roadname);buf[65]=0;text(6,8,1,buf,white);rect(0,230,W,42,C(19,26,33));snprintf(buf,sizeof(buf),"GEAR %c  RPM %4.0f  FUEL %2.0fL  %.1f MI  DMG %d%%",gear==0?'R':'0'+gear,rpm,fuel,odo,damage);text(6,237,1,buf,white);text(6,252,1,"START MENU   SELECT MAP   TRIANGLE CAMERA",dim);if(signal)text(415,252,1,signal==1?"< L":"R >",accent);rect(370,30,104,92,C(20,27,31));float scale=.23f;for(int k=0;k<9;k++)for(unsigned i=0;i<tiles[k].nr;i++){Road*r=&tiles[k].roads[i];float a=422+(r->x-x)*scale,b=76+(r->z-z)*scale,c=422+(r->ex-x)*scale,d=76+(r->ez-z)*scale;if(a>373&&a<471&&b>33&&b<119&&c>373&&c<471&&d>33&&d<119)line2(a,b,c,d,1,dim);}rect(420,74,5,5,accent);}
-          static void menu_draw(void){rect(0,0,W,H,C(16,24,34));rect(0,0,W,48,C(25,45,59));text(18,10,2,"LEBANON UNLIMITED",white);text(19,31,1,"FREE DRIVE  /  PSP  /  PROTOTYPE 0.1",accent);const char* rows[]={"VEHICLE","PAINT","TRANSMISSION","TIME","ROAD GRIP","FUEL","DAMAGE","START FREE DRIVE"};char vals[8][40];snprintf(vals[0],40,"%s",cars[carid].name);snprintf(vals[1],40,"%s",paintid<0?"FACTORY":paintname[paintid]);snprintf(vals[2],40,"%s",manual?"MANUAL":"AUTOMATIC");snprintf(vals[3],40,"%s",night?"NIGHT":"DAY");snprintf(vals[4],40,"%s",weather?"WET":"DRY");snprintf(vals[5],40,"%s",consume?"ON":"OFF");snprintf(vals[6],40,"%s",damageon?"ON":"OFF");strcpy(vals[7],"PRESS X");for(int i=0;i<8;i++){int y=58+i*21;if(i==menu)rect(10,y-4,460,19,C(42,67,80));text(18,y,1,rows[i],i==menu?accent:white);text(200,y,1,vals[i],white);}text(18,233,1,"UP/DOWN SELECT   LEFT/RIGHT CHANGE   X START",dim);text(18,251,1,"MAP DATA: OPENSTREETMAP CONTRIBUTORS (ODBL)",dim);}
+          static void menu_draw(void){rect(0,0,W,H,C(16,24,34));rect(0,0,W,48,C(25,45,59));text(18,10,2,"LEBANON UNLIMITED",white);text(19,31,1,"FREE DRIVE  /  PSP  /  PROTOTYPE 0.2",accent);const char* rows[]={"VEHICLE","PAINT","TRANSMISSION","TIME","ROAD GRIP","FUEL","DAMAGE","START FREE DRIVE"};char vals[8][40];snprintf(vals[0],40,"%s",cars[carid].name);snprintf(vals[1],40,"%s",paintid<0?"FACTORY":paintname[paintid]);snprintf(vals[2],40,"%s",manual?"MANUAL":"AUTOMATIC");snprintf(vals[3],40,"%s",night?"NIGHT":"DAY");snprintf(vals[4],40,"%s",weather?"WET":"DRY");snprintf(vals[5],40,"%s",consume?"ON":"OFF");snprintf(vals[6],40,"%s",damageon?"ON":"OFF");strcpy(vals[7],"PRESS X");for(int i=0;i<8;i++){int y=58+i*21;if(i==menu)rect(10,y-4,460,19,C(42,67,80));text(18,y,1,rows[i],i==menu?accent:white);text(200,y,1,vals[i],white);}text(18,233,1,"UP/DOWN SELECT   LEFT/RIGHT CHANGE   X START",dim);text(18,251,1,"MAP DATA: OPENSTREETMAP CONTRIBUTORS (ODBL)",dim);}
           static void map_draw(void){rect(0,0,W,H,C(18,30,34));text(12,9,1,"LEBANON TN  /  25 X 25 KM  /  1:1",white);rect(125,23,231,231,C(39,55,46));float s=231/WORLD;unsigned stride=head.nmap>8500?(head.nmap+8499)/8500:1;for(unsigned i=0;i<head.nmap;i+=stride){Line*r=&overview[i];line2(125+r->x*s,23+r->z*s,125+r->ex*s,23+r->ez*s,.7f,C(157,164,151));}rect(125+x*s-2,23+z*s-2,5,5,accent);text(12,252,1,"SELECT OR CIRCLE: RETURN",white);text(367,30,1,"NORTH",dim);text(367,47,1,"UP",dim);}
           static void frame(void){sceGuStart(GU_DIRECT,list);sceGuClearColor(night?C(8,15,30):weather?C(132,150,158):C(133,185,224));sceGuClearDepth(0);sceGuClear(GU_COLOR_BUFFER_BIT|GU_DEPTH_BUFFER_BIT);if(mode==1||mode==2){sceGuEnable(GU_DEPTH_TEST);sceGuDepthMask(GU_FALSE);sceGumMatrixMode(GU_PROJECTION);sceGumLoadIdentity();sceGumPerspective(67,480.f/272.f,.25f,530);sceGumMatrixMode(GU_VIEW);sceGumLoadIdentity();float si=sinf(heading),co=cosf(heading);ScePspFVector3 eye={camera?si*1.7f:-si*8.2f,camera?1.45f:4.1f,camera?co*1.7f:-co*8.2f},target={si*12,.9f,co*12},up={0,1,0};sceGumLookAt(&eye,&target,&up);sceGumMatrixMode(GU_MODEL);sceGumLoadIdentity();draw_world();if(nv){sceKernelDcacheWritebackRange(worldv,nv*sizeof(Vertex));sceGumDrawArray(GU_TRIANGLES,GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D,nv,0,worldv);}}
            sceGuDisable(GU_DEPTH_TEST);sceGuDepthMask(GU_TRUE);nh=0;if(mode==0)menu_draw();else if(mode==3)map_draw();else if(mode==4){rect(0,0,W,H,C(21,28,36));text(12,35,2,"MAP ERROR",white);text(12,85,1,err,accent);text(12,110,1,"COPY EBOOT.PBP AND WORLD.DAT TOGETHER",white);text(12,135,1,"PRESS HOME TO EXIT",dim);}else{hud();if(mode==2){rect(100,76,280,122,C(20,28,37));text(130,92,2,"PAUSED",white);text(120,121,1,"START - RESUME",white);text(120,140,1,"SQUARE - RESET DRIVE",white);text(120,159,1,"CIRCLE - MAIN MENU",white);}}if(nh){sceKernelDcacheWritebackRange(hudv,nh*sizeof(Vertex));sceGuDrawArray(GU_TRIANGLES,GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_2D,nh,0,hudv);}sceGuFinish();sceGuSync(0,0);sceDisplayWaitVblankStart();sceGuSwapBuffers();}
@@ -179,32 +179,46 @@ jobs:
           LIBS = -lpspgum -lpspgu -lpspge -lpspdisplay -lpspctrl -lpspaudio -lm
           BUILD_PRX = 1
           EXTRA_TARGETS = EBOOT.PBP
-          PSP_EBOOT_TITLE = Lebanon Unlimited 0.1
+          PSP_EBOOT_TITLE = Lebanon Unlimited 0.2
           PSP_EBOOT_ICON = ICON0.PNG
           PSPSDK := $(shell psp-config --pspsdk-path)
           include $(PSPSDK)/lib/build.mak
           LBU_SOURCE_EOF
           cat > import_map.py <<'LBU_SOURCE_EOF'
           #!/usr/bin/env python3
-          """Download OSM geometry at build time; create a tiled offline map. ODbL."""
-          import argparse, json, math, struct, time, urllib.request, urllib.parse, pathlib, sys
+          """Convert a local OSM extract to a tiled offline map. ODbL."""
+          import argparse, json, math, struct, pathlib, xml.etree.ElementTree as ET
           S,W,N,E=36.072348,-86.463962,36.297650,-86.186038
           SIZE=25000.; TILE=500.; GRID=50
           BBOX=f'{S},{W},{N},{E}'
           ROAD=struct.Struct('<6f48s'); BUILDING=struct.Struct('<5fI')
           KINDS={'motorway':(12,70),'trunk':(10,55),'primary':(9,45),'secondary':(8,40),'tertiary':(7,35),'unclassified':(6,30),'residential':(6,25),'living_street':(5,15),'service':(4,15),'motorway_link':(5,35),'trunk_link':(5,35),'primary_link':(5,30),'secondary_link':(5,25),'tertiary_link':(5,25),'road':(6,25)}
           
-          def fetch(query, path):
-              if path.exists(): return json.loads(path.read_text())
-              for endpoint in ['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://overpass.private.coffee/api/interpreter']:
-                  try:
-                      print('Fetching',path,endpoint,flush=True)
-                      req=urllib.request.Request(endpoint,data=urllib.parse.urlencode({'data':query}).encode(),headers={'User-Agent':'LebanonUnlimitedPrototype/0.1 (offline OSM map build)'})
-                      with urllib.request.urlopen(req,timeout=240) as r: data=json.load(r)
-                      if 'remark' in data or not data.get('elements'): raise RuntimeError(str(data.get('remark','empty response')))
-                      path.write_text(json.dumps(data)); return data
-                  except Exception as e: print('Map server failed:',e,flush=True); time.sleep(3)
-              raise RuntimeError('OSM download failed. Re-run the workflow later; no fake map will be packaged.')
+          def read_osm(path, roads_path, buildings_path):
+              # Osmium emits nodes before ways; retain coordinates for this small extract.
+              nodes={}; roads=[]; buildings=[]; missing=0
+              events=ET.iterparse(path,events=('start','end'))
+              _,root=next(events)
+              for event,el in events:
+                  if event!='end': continue
+                  if el.tag=='node':
+                      nodes[int(el.attrib['id'])]={'lat':float(el.attrib['lat']),'lon':float(el.attrib['lon'])}
+                  elif el.tag=='way':
+                      tags={t.attrib['k']:t.attrib['v'] for t in el.findall('tag')}
+                      road=tags.get('highway') in KINDS
+                      building='building' in tags and tags['building']!='no'
+                      if road or building:
+                          geom=[nodes.get(int(n.attrib['ref'])) for n in el.findall('nd')]
+                          if any(p is None for p in geom): missing+=1
+                          elif len(geom)>=2:
+                              way={'id':int(el.attrib['id']),'tags':tags,'geometry':geom}
+                              if road: roads.append(way)
+                              if building: buildings.append(way)
+                  if el.tag in ('node','way','relation','bounds'): root.clear()
+              print(f'Local extract: {len(nodes)} nodes, {len(roads)} road ways, {len(buildings)} building ways; {missing} incomplete ways',flush=True)
+              if not roads: raise RuntimeError('Extract contains no drivable road ways')
+              roads_path.write_text(json.dumps({'elements':roads}))
+              buildings_path.write_text(json.dumps({'elements':buildings}))
           
           def project(p): return ((p['lon']-W)/(E-W)*SIZE,(N-p['lat'])/(N-S)*SIZE)
           def clip(a,b):
@@ -218,13 +232,12 @@ jobs:
           def tile(x,z):return min(49,max(0,int(z/TILE)))*GRID+min(49,max(0,int(x/TILE)))
           def ascii_name(s):return s.encode('ascii','replace')[:47]
           def main():
-              ap=argparse.ArgumentParser();ap.add_argument('--roads',default='roads.json');ap.add_argument('--buildings',default='buildings.json');ap.add_argument('--output',default='world.dat');ap.add_argument('--roads-only',action='store_true');args=ap.parse_args()
-              regex='^('+'|'.join(KINDS)+')$'
-              roads=fetch(f'[out:json][timeout:180];way["highway"~"{regex}"]({BBOX});out geom;',pathlib.Path(args.roads))
-              builds={'elements':[]}
-              if not args.roads_only:
-                  try: builds=fetch(f'[out:json][timeout:180];way["building"]({BBOX});out geom;',pathlib.Path(args.buildings))
-                  except RuntimeError: print('WARNING: buildings unavailable; creating roads-only world',flush=True)
+              ap=argparse.ArgumentParser();ap.add_argument('--roads',default='roads.json');ap.add_argument('--buildings',default='buildings.json');ap.add_argument('--output',default='world.dat');ap.add_argument('--roads-only',action='store_true');ap.add_argument('--osm',help='Local OSM XML from osmium cat');args=ap.parse_args()
+              roads_path=pathlib.Path(args.roads); builds_path=pathlib.Path(args.buildings)
+              if args.osm: read_osm(args.osm,roads_path,builds_path)
+              roads=json.loads(roads_path.read_text())
+              builds={'elements':[]} if args.roads_only else json.loads(builds_path.read_text())
+              if not builds['elements']: print('WARNING: no building ways in extract',flush=True)
               rr=[[] for _ in range(GRID*GRID)]; bb=[[] for _ in rr]; overview=[]; spawn=None; best=1e30; count=0
               downtown=project({'lat':36.20806,'lon':-86.29083})
               for way in roads['elements']:
@@ -282,22 +295,23 @@ jobs:
           if __name__=='__main__':main()
           LBU_SOURCE_EOF
           cat > README.txt <<'LBU_SOURCE_EOF'
-          LEBANON UNLIMITED 0.1 - FIRST 3D PSP PROTOTYPE
+          LEBANON UNLIMITED 0.2 - FIRST 3D PSP PROTOTYPE
           =============================================
           This is a development build, not the finished Test Drive Unlimited-like game.
           The agreed 25 km by 25 km geographic rectangle is preserved; the local flat
           projection is approximately 1:1 (no deliberate compression). Actual geometry
-          will be downloaded by GitHub from OpenStreetMap. Road coverage is subject to
-          OSM completeness. A build fails if road data cannot be retrieved. If building
-          data is unavailable, the build explicitly warns and creates a roads-only map.
+          is extracted locally by Osmium from the Geofabrik Tennessee OSM snapshot.
+          Road coverage is subject to OSM completeness. The build fails if the snapshot
+          cannot be retrieved or contains no usable roads. Building ways are simplified
+          into boxes; multipolygon relations are not modeled in this prototype.
           The default spawn prioritizes mapped Blair Lane, otherwise downtown Lebanon.
           No real private building interiors or exact house models are included.
           
           INSTALL
-          Extract the GitHub artifact Lebanon_Unlimited_v01_PSP. Copy its PSP folder to
+          Extract the GitHub artifact Lebanon_Unlimited_v02_PSP. Copy its PSP folder to
           the root of your PSP Memory Stick, merging folders. Do not copy just EBOOT.PBP:
           world.dat is required alongside it. Start from Game > Memory Stick.
-          Expected folder: PSP/GAME/LebanonUnlimited01/
+          Expected folder: PSP/GAME/LebanonUnlimited02/
           
           CONTROLS
           Menu: Up/Down choose setting; Left/Right change value; START enters Free Drive.
@@ -327,8 +341,24 @@ jobs:
           Original game code is separate from the OSM data.
           LBU_SOURCE_EOF
           printf '%s' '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' | base64 -d > ICON0.PNG
-      - name: Import real Lebanon roads and buildings
-        run: python3 import_map.py
+      - name: Install local map extraction tool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y osmium-tool
+      - name: Download Tennessee OpenStreetMap snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 4 --retry-all-errors --retry-delay 5 --connect-timeout 30 --max-time 600 -o tennessee.osm.pbf https://download.geofabrik.de/north-america/us/tennessee-latest.osm.pbf
+          osmium fileinfo tennessee.osm.pbf
+      - name: Extract real Lebanon roads and buildings locally
+        shell: bash
+        run: |
+          set -euo pipefail
+          osmium extract --strategy=complete_ways --bbox=-86.468962,36.067348,-86.181038,36.302650 --output=lebanon.osm.pbf tennessee.osm.pbf
+          osmium cat lebanon.osm.pbf -o lebanon.osm
+          python3 import_map.py --osm lebanon.osm
+          test -s world.dat
       - name: Compile with PSPDEV
         run: docker run --rm -v "$PWD:/src" -w /src pspdev/pspdev:latest make
       - name: Package PSP game and enforce 2 GB limit
@@ -336,18 +366,18 @@ jobs:
         run: |
           test -s EBOOT.PBP
           test -s world.dat
-          mkdir -p release/PSP/GAME/LebanonUnlimited01 map-source
-          cp EBOOT.PBP world.dat README.txt release/PSP/GAME/LebanonUnlimited01/
+          mkdir -p release/PSP/GAME/LebanonUnlimited02 map-source
+          cp EBOOT.PBP world.dat README.txt release/PSP/GAME/LebanonUnlimited02/
           cp import_map.py roads.json README.txt map-source/
           if [ -f buildings.json ]; then cp buildings.json map-source/; fi
           python3 -c 'from pathlib import Path; total=sum(p.stat().st_size for p in Path("release").rglob("*") if p.is_file()); print("Installed game bytes:",total); assert total <= 2_000_000_000, "Game exceeds 2 GB"'
       - uses: actions/upload-artifact@v6
         with:
-          name: Lebanon_Unlimited_v01_PSP
+          name: Lebanon_Unlimited_v02_PSP
           path: release/
           if-no-files-found: error
       - uses: actions/upload-artifact@v6
         with:
-          name: Lebanon_Unlimited_v01_Map_Source
+          name: Lebanon_Unlimited_v02_Map_Source
           path: map-source/
           if-no-files-found: error
