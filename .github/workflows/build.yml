@@ -1,4 +1,4 @@
-name: Build Lebanon Unlimited v0.5
+name: Build Lebanon Unlimited v0.5.1
 on:
   workflow_dispatch:
   push:
@@ -77,7 +77,7 @@ jobs:
           static void callbacks(void){int th=sceKernelCreateThread("Callbacks",callback_thread,0x11,0x1000,PSP_THREAD_ATTR_USER,0);if(th>=0)sceKernelStartThread(th,0,0);}
           static int audio_thread(SceSize a,void*b){(void)a;(void)b;static short __attribute__((aligned(64))) samples[2048];int ch=sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL,1024,PSP_AUDIO_FORMAT_STEREO);if(ch<0)return 0;float phase=0,smoothed=850;unsigned noise=13;while(running){int active=engineon,ci=audioCar;int cylinders=ci==4?10:ci==1||ci==2||ci==5?8:4;float load=audioLoad,spd=audioSpeed;for(int i=0;i<1024;i++){smoothed+=(audioRPM-smoothed)*.001f;phase+=smoothed/60.f*(cylinders*.5f)/44100.f;if(phase>=1)phase-=1;float t=1-4*fabsf(phase-.5f),h=1-4*fabsf((phase<.5f?phase*2:phase*2-1)-.5f);noise=noise*1664525u+1013904223u;float n=((int)(noise>>16)-32768)/32768.f;short v=active?(short)(t*(850+load*1400)+h*350+n*fminf(spd*18,850)):0;samples[i*2]=samples[i*2+1]=v;}if(sceAudioOutputBlocking(ch,PSP_AUDIO_VOLUME_MAX/2,samples)<0)break;}sceAudioChRelease(ch);return 0;}
           static int readat(uint32_t offset,void*p,size_t n){return fseek(mapfile,(long)offset,SEEK_SET)==0&&fread(p,1,n,mapfile)==n;}
-          static int openmap(const char *arg){char path[512];mapfile=asset_open("world.dat","rb");if(!mapfile&&arg&&strlen(arg)<sizeof(path)-12){strcpy(path,arg);char *s=strrchr(path,'/');if(s){strcpy(s+1,"world.dat");mapfile=fopen(path,"rb");}}if(!mapfile){mapfile=fopen("ms0:/PSP/GAME/LebanonUnlimited05/world.dat","rb");if(mapfile)strcpy(install_dir,"ms0:/PSP/GAME/LebanonUnlimited05/");}if(!mapfile){strcpy(err,"WORLD.DAT MISSING - COPY ENTIRE GAME FOLDER");return 0;}if(fread(&head,sizeof(head),1,mapfile)!=1||memcmp(head.magic,"LBU2",4)||head.nmap>30000||fread(idx,sizeof(idx),1,mapfile)!=1){strcpy(err,"INVALID MAP DATA");return 0;}overview=malloc(head.nmap*sizeof(Line));if(!overview||fread(overview,sizeof(Line),head.nmap,mapfile)!=head.nmap){strcpy(err,"COULD NOT READ MAP OVERVIEW");return 0;}for(int i=0;i<9;i++)tiles[i].id=-1;return 1;}
+          static int openmap(const char *arg){char path[512];mapfile=asset_open("world.dat","rb");if(!mapfile&&arg&&strlen(arg)<sizeof(path)-12){strcpy(path,arg);char *s=strrchr(path,'/');if(s){strcpy(s+1,"world.dat");mapfile=fopen(path,"rb");}}if(!mapfile){mapfile=fopen("ms0:/PSP/GAME/LebanonUnlimited051/world.dat","rb");if(mapfile)strcpy(install_dir,"ms0:/PSP/GAME/LebanonUnlimited051/");}if(!mapfile){strcpy(err,"WORLD.DAT MISSING - COPY ENTIRE GAME FOLDER");return 0;}if(fread(&head,sizeof(head),1,mapfile)!=1||memcmp(head.magic,"LBU2",4)||head.nmap>30000||fread(idx,sizeof(idx),1,mapfile)!=1){strcpy(err,"INVALID MAP DATA");return 0;}overview=malloc(head.nmap*sizeof(Line));if(!overview||fread(overview,sizeof(Line),head.nmap,mapfile)!=head.nmap){strcpy(err,"COULD NOT READ MAP OVERVIEW");return 0;}for(int i=0;i<9;i++)tiles[i].id=-1;return 1;}
           static void free_tile(Tile*t){free(t->roads);free(t->buildings);memset(t,0,sizeof(*t));t->id=-1;}
           static int load_tile(Tile*t,int id){Index d=idx[id];t->id=id;if(d.nr>8000||d.nb>8000)return 0;if(d.nr){t->roads=malloc(d.nr*sizeof(Road));if(!t->roads||!readat(d.ro,t->roads,d.nr*sizeof(Road)))return 0;t->nr=d.nr;}if(d.nb){t->buildings=malloc(d.nb*sizeof(Building));if(!t->buildings||!readat(d.bo,t->buildings,d.nb*sizeof(Building)))return 0;t->nb=d.nb;}return 1;}
           static int update_tiles(void){int cx=(int)clamp(x/TILE,0,49),cz=(int)clamp(z/TILE,0,49);if(cx==loadcx&&cz==loadcz)return 1;int want[9],n=0;for(int j=cz-1;j<=cz+1;j++)for(int i=cx-1;i<=cx+1;i++)if(i>=0&&j>=0&&i<GRID&&j<GRID)want[n++]=j*GRID+i;for(int k=0;k<9;k++){int keep=0;for(int i=0;i<n;i++)if(tiles[k].id==want[i])keep=1;if(!keep)free_tile(&tiles[k]);}for(int i=0;i<n;i++){int found=0;for(int k=0;k<9;k++)if(tiles[k].id==want[i])found=1;if(found)continue;for(int k=0;k<9;k++)if(tiles[k].id<0){if(!load_tile(&tiles[k],want[i])){free_tile(&tiles[k]);strcpy(err,"MAP TILE READ FAILED");return 0;}break;}}loadcx=cx;loadcz=cz;return 1;}
@@ -380,7 +380,7 @@ jobs:
            if(red_ahead(x,z,heading,30))text(160,27,1,"RED SIGNAL AHEAD",C(255,113,92));
           }
           static void menu_draw(void){
-           rect(0,0,W,H,C(14,21,29));rect(0,0,W,43,C(23,42,55));rect(0,42,W,2,C(75,144,164));text(14,8,2,"LEBANON UNLIMITED",white);text(16,29,1,"FREE DRIVE  /  WORLD EDITION 0.5",accent);
+           rect(0,0,W,H,C(14,21,29));rect(0,0,W,43,C(23,42,55));rect(0,42,W,2,C(75,144,164));text(14,8,2,"LEBANON UNLIMITED",white);text(16,29,1,"FREE DRIVE  /  WORLD EDITION 0.5.1",accent);
            const char*rows[]={"VEHICLE","PAINT","TRANSMISSION","TIME","ROAD GRIP","FUEL","DAMAGE","TRAFFIC","WHEELS","ENGINE TUNE","START FREE DRIVE"};char vals[11][40];snprintf(vals[0],40,"%s",cars[carid].name);snprintf(vals[1],40,"%s",paintid<0?"FACTORY":paintname[paintid]);snprintf(vals[2],40,"%s",manual?"MANUAL":"AUTO");snprintf(vals[3],40,"%s",night?"NIGHT":"DAY");snprintf(vals[4],40,"%s",weather?"WET":"DRY");snprintf(vals[5],40,"%s",consume?"ON":"OFF");snprintf(vals[6],40,"%s",damageon?"ON":"OFF");snprintf(vals[7],40,"%s",traffic_density==0?"OFF":traffic_density==1?"LIGHT":"NORMAL");snprintf(vals[8],40,"%s",wheelstyle==0?"ALLOY":wheelstyle==1?"GRAPHITE":"GOLD");snprintf(vals[9],40,"%s",tune==0?"STOCK":tune==1?"SPORT":"TRACK");strcpy(vals[10],"PRESS X");
            for(int i=0;i<11;i++){int y=50+i*17;if(i==menu){rect(8,y-3,464,16,C(36,67,82));rect(8,y-3,3,16,accent);}else if(i%2==0)rect(8,y-3,464,16,C(23,34,43));text(17,y,1,rows[i],i==menu?accent:white);text(205,y,1,vals[i],white);}
            text(16,239,1,spawnmode?"SELECT: DOWNTOWN  /  START: DRIVE":"SELECT: BLAIR AREA  /  START: DRIVE",dim);snprintf(vals[0],40,"%s  %.1f MI",realterrain?"REAL ELEVATION":"FLAT TERRAIN",lifetime_miles);text(16,252,1,vals[0],dim);text(296,252,1,"OSM CONTRIBUTORS",dim);
@@ -393,7 +393,7 @@ jobs:
           LIBS = -lpspgum -lpspgu -lpspge -lpspdisplay -lpspctrl -lpspaudio -lm
           BUILD_PRX = 1
           EXTRA_TARGETS = EBOOT.PBP
-          PSP_EBOOT_TITLE = Lebanon Unlimited 0.5
+          PSP_EBOOT_TITLE = Lebanon Unlimited 0.5.1
           PSP_EBOOT_ICON = ICON0.PNG
           PSPSDK := $(shell psp-config --pspsdk-path)
           include $(PSPSDK)/lib/build.mak
@@ -590,11 +590,11 @@ jobs:
           print(f'USGS 3DEP heightfield: {a.min():.1f} to {a.max():.1f} metres; {a.size:,} samples')
           LBU_SOURCE_EOF
           cat > README.txt <<'LBU_SOURCE_EOF'
-          LEBANON UNLIMITED 0.5 - WORLD EDITION / PSP 3000
+          LEBANON UNLIMITED 0.5.1 - WORLD EDITION / PSP 3000
           Original offline driving prototype, not a commercial-quality finished game.
           
-          INSTALL: Extract Lebanon_Unlimited_v05_PSP; copy the entire PSP folder to the
-          Memory Stick root. In PSP/GAME/LebanonUnlimited05 keep EBOOT.PBP, world.dat,
+          INSTALL: Extract Lebanon_Unlimited_v051_PSP; copy the entire PSP folder to the
+          Memory Stick root. In PSP/GAME/LebanonUnlimited051 keep EBOOT.PBP, world.dat,
           surfaces.rgba and signals.dat together. terrain.dat is included if USGS elevation
           retrieval succeeds. No radio, walking, career, or internet in the game.
           Do not mix 0.4 and 0.5 world files: the binary map format changed to LBU2.
@@ -748,7 +748,8 @@ jobs:
           cp surfaces.rgba tests/
           cd tests
           python3 ../import_map.py --roads roads.json --buildings buildings.json
-          gcc -I. -O2 -Wall -Wextra test.c -lm -o test
+          gcc --version
+          gcc -std=gnu17 -I. -O2 -Wall -Wextra test.c -lm -o test
           ./test
       - name: Compile with PSPDEV
         run: docker run --rm -v "$PWD:/src" -w /src pspdev/pspdev:latest make
@@ -785,7 +786,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dest=release/PSP/GAME/LebanonUnlimited05
+          dest=release/PSP/GAME/LebanonUnlimited051
           mkdir -p "$dest" map-source
           cp EBOOT.PBP world.dat surfaces.rgba signals.dat README.txt "$dest/"
           cp import_map.py terrain_import.py roads.json buildings.json lights.json lebanon.osm.pbf README.txt map-source/
@@ -793,11 +794,11 @@ jobs:
           python3 -c 'from pathlib import Path; total=sum(p.stat().st_size for p in Path("release").rglob("*") if p.is_file()); print("Installed game bytes:",total); assert total <= 2_000_000_000, "Game exceeds 2 GB"'
       - uses: actions/upload-artifact@v6
         with:
-          name: Lebanon_Unlimited_v05_PSP
+          name: Lebanon_Unlimited_v051_PSP
           path: release/
           if-no-files-found: error
       - uses: actions/upload-artifact@v6
         with:
-          name: Lebanon_Unlimited_v05_Map_Source
+          name: Lebanon_Unlimited_v051_Map_Source
           path: map-source/
           if-no-files-found: error
