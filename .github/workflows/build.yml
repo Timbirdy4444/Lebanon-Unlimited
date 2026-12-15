@@ -1,4 +1,4 @@
-name: Build Lebanon Unlimited v0.5.1
+name: Build Lebanon Unlimited v0.7
 on:
   workflow_dispatch:
   push:
@@ -16,145 +16,337 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p tests
-          cat > game.c <<'LBU_SOURCE_EOF'
-          /* Lebanon Unlimited 0.5 - original offline PSP driving prototype. */
-          #include <pspkernel.h>
-          #include <pspdisplay.h>
-          #include <pspctrl.h>
-          #include <pspgu.h>
-          #include <pspgum.h>
-          #include <pspaudio.h>
-          #include <stdint.h>
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <string.h>
-          #include <math.h>
-          #include <ctype.h>
-          #include "font.h"
-          PSP_MODULE_INFO("Lebanon Unlimited",0,0,1);
-          PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER|PSP_THREAD_ATTR_VFPU);
-          #define W 480
-          #define H 272
-          #define GRID 50
-          #define WORLD 25000.f
-          #define TILE 500.f
-          #define PI 3.14159265358979323846f
-          #define MAXV 60000
-          #define C(r,g,b) (0xff000000u|((uint32_t)(b)<<16)|((uint32_t)(g)<<8)|(uint32_t)(r))
-          typedef struct {float x,z,ex,ez,width,mph;char name[48];uint32_t flags;} Road;
-          typedef struct {float x,z,hx,hz,h,angle;uint32_t color,kind;} Building;
-          typedef struct {uint32_t ro,nr,bo,nb;} Index;
-          typedef struct {float x,z,ex,ez;} Line;
-          typedef struct {char magic[4];float x,z,heading;uint32_t nmap,nbuild;} Header;
-          typedef struct {int id;Road *roads;Building *buildings;unsigned nr,nb;} Tile;
-          typedef struct {float u,t;uint32_t color;float x,y,z;} Vertex;
-          typedef struct {const char *name;float maxspeed,accel,brake,grip,weight,length,width,height;uint32_t color;int drive;} Car;
-          static const Car cars[]={
-           {"KAITO METRO",49,3.1f,7.7f,.88f,1210,4.3f,1.72f,1.45f, C(160,177,190),0},
-           {"FALCON STALLION GT",70,5.8f,8.5f,.92f,1650,4.7f,1.9f,1.37f,C(43,90,176),1},
-           {"RIDGELINE 1500",47,3.4f,6.8f,.81f,2200,5.5f,2.02f,1.94f,C(167,55,42),2},
-           {"KAITO RS4 TURBO",67,5.4f,8.7f,1.04f,1480,4.5f,1.79f,1.42f,C(42,132,205),2},
-           {"VELOCITA V10",87,7.6f,10.2f,1.08f,1470,4.35f,2.0f,1.16f,C(225,174,28),2},
-           {"MONARCH EXECUTIVE",52,3.6f,7.0f,.8f,2550,5.25f,2.0f,1.93f,C(40,44,51),2}};
-          static const uint32_t paint[]={C(205,210,214),C(38,90,176),C(175,45,37),C(32,34,39),C(230,182,36),C(45,120,76)};
-          static const char *paintname[]={"SILVER","BLUE","RED","BLACK","GOLD","GREEN"};
-          static unsigned int __attribute__((aligned(16))) list[262144];
-          typedef struct {uint32_t color;float x,y,z;} HudVertex;
-          static Vertex __attribute__((aligned(16))) worldv[MAXV];
-          static HudVertex __attribute__((aligned(16))) hudv[MAXV];
-          static uint32_t __attribute__((aligned(64))) atlas[512*512];
-          static int nv,nh,drawnb,nearbyb,spawnmode; static Header head;static Index idx[GRID*GRID];static Line *overview;static Tile tiles[9];static FILE *mapfile;
-          static float x,z,heading,speed,fuel=55,odo,rpm=850;static int gear=1,manual=0,carid=1,paintid=-1,night=0,weather=0,consume=1,damageon=1,camera=0,turn_signal=0,menu=0,mode=0,damage=0;
-          static int loadcx=-1,loadcz=-1;static char roadname[48]="",err[128]="";static float roadmph=25,roaddist=999,roadwidth=6;
-          static volatile int running=1,engineon=0;static volatile float audioRPM=850,audioSpeed=0,audioLoad=0;static volatile int audioCar=1;
-          static float clamp(float v,float a,float b){return v<a?a:v>b?b:v;}
-          static float sq(float v){return v*v;}
-          #include "terrain.h"
-          #include "traffic.h"
-          #include "save.h"
-          static int exit_cb(int a,int b,void *c){(void)a;(void)b;(void)c;running=0;sceKernelExitGame();return 0;}
-          static int callback_thread(SceSize a,void*b){(void)a;(void)b;int cb=sceKernelCreateCallback("Exit",exit_cb,0);if(cb>=0)sceKernelRegisterExitCallback(cb);sceKernelSleepThreadCB();return 0;}
-          static void callbacks(void){int th=sceKernelCreateThread("Callbacks",callback_thread,0x11,0x1000,PSP_THREAD_ATTR_USER,0);if(th>=0)sceKernelStartThread(th,0,0);}
-          static int audio_thread(SceSize a,void*b){(void)a;(void)b;static short __attribute__((aligned(64))) samples[2048];int ch=sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL,1024,PSP_AUDIO_FORMAT_STEREO);if(ch<0)return 0;float phase=0,smoothed=850;unsigned noise=13;while(running){int active=engineon,ci=audioCar;int cylinders=ci==4?10:ci==1||ci==2||ci==5?8:4;float load=audioLoad,spd=audioSpeed;for(int i=0;i<1024;i++){smoothed+=(audioRPM-smoothed)*.001f;phase+=smoothed/60.f*(cylinders*.5f)/44100.f;if(phase>=1)phase-=1;float t=1-4*fabsf(phase-.5f),h=1-4*fabsf((phase<.5f?phase*2:phase*2-1)-.5f);noise=noise*1664525u+1013904223u;float n=((int)(noise>>16)-32768)/32768.f;short v=active?(short)(t*(850+load*1400)+h*350+n*fminf(spd*18,850)):0;samples[i*2]=samples[i*2+1]=v;}if(sceAudioOutputBlocking(ch,PSP_AUDIO_VOLUME_MAX/2,samples)<0)break;}sceAudioChRelease(ch);return 0;}
-          static int readat(uint32_t offset,void*p,size_t n){return fseek(mapfile,(long)offset,SEEK_SET)==0&&fread(p,1,n,mapfile)==n;}
-          static int openmap(const char *arg){char path[512];mapfile=asset_open("world.dat","rb");if(!mapfile&&arg&&strlen(arg)<sizeof(path)-12){strcpy(path,arg);char *s=strrchr(path,'/');if(s){strcpy(s+1,"world.dat");mapfile=fopen(path,"rb");}}if(!mapfile){mapfile=fopen("ms0:/PSP/GAME/LebanonUnlimited051/world.dat","rb");if(mapfile)strcpy(install_dir,"ms0:/PSP/GAME/LebanonUnlimited051/");}if(!mapfile){strcpy(err,"WORLD.DAT MISSING - COPY ENTIRE GAME FOLDER");return 0;}if(fread(&head,sizeof(head),1,mapfile)!=1||memcmp(head.magic,"LBU2",4)||head.nmap>30000||fread(idx,sizeof(idx),1,mapfile)!=1){strcpy(err,"INVALID MAP DATA");return 0;}overview=malloc(head.nmap*sizeof(Line));if(!overview||fread(overview,sizeof(Line),head.nmap,mapfile)!=head.nmap){strcpy(err,"COULD NOT READ MAP OVERVIEW");return 0;}for(int i=0;i<9;i++)tiles[i].id=-1;return 1;}
-          static void free_tile(Tile*t){free(t->roads);free(t->buildings);memset(t,0,sizeof(*t));t->id=-1;}
-          static int load_tile(Tile*t,int id){Index d=idx[id];t->id=id;if(d.nr>8000||d.nb>8000)return 0;if(d.nr){t->roads=malloc(d.nr*sizeof(Road));if(!t->roads||!readat(d.ro,t->roads,d.nr*sizeof(Road)))return 0;t->nr=d.nr;}if(d.nb){t->buildings=malloc(d.nb*sizeof(Building));if(!t->buildings||!readat(d.bo,t->buildings,d.nb*sizeof(Building)))return 0;t->nb=d.nb;}return 1;}
-          static int update_tiles(void){int cx=(int)clamp(x/TILE,0,49),cz=(int)clamp(z/TILE,0,49);if(cx==loadcx&&cz==loadcz)return 1;int want[9],n=0;for(int j=cz-1;j<=cz+1;j++)for(int i=cx-1;i<=cx+1;i++)if(i>=0&&j>=0&&i<GRID&&j<GRID)want[n++]=j*GRID+i;for(int k=0;k<9;k++){int keep=0;for(int i=0;i<n;i++)if(tiles[k].id==want[i])keep=1;if(!keep)free_tile(&tiles[k]);}for(int i=0;i<n;i++){int found=0;for(int k=0;k<9;k++)if(tiles[k].id==want[i])found=1;if(found)continue;for(int k=0;k<9;k++)if(tiles[k].id<0){if(!load_tile(&tiles[k],want[i])){free_tile(&tiles[k]);strcpy(err,"MAP TILE READ FAILED");return 0;}break;}}loadcx=cx;loadcz=cz;return 1;}
-          static float distroad(const Road*r,float px,float pz){float dx=r->ex-r->x,dz=r->ez-r->z;float t=clamp(((px-r->x)*dx+(pz-r->z)*dz)/(dx*dx+dz*dz+.00001f),0,1);return sq(px-r->x-dx*t)+sq(pz-r->z-dz*t);}
-          static void nearest(void){float best=1e20f;Road *rbest=0;for(int k=0;k<9;k++)for(unsigned i=0;i<tiles[k].nr;i++){Road*r=&tiles[k].roads[i];float d=distroad(r,x,z);if(d<best){best=d;rbest=r;}}roaddist=sqrtf(best);if(rbest){roadwidth=rbest->width;roadmph=rbest->mph;memcpy(roadname,rbest->name,48);roadname[47]=0;}else strcpy(roadname,"OFF ROAD");}
-          static int hitbuilding(float px,float pz){for(int k=0;k<9;k++)for(unsigned i=0;i<tiles[k].nb;i++){Building*b=&tiles[k].buildings[i];float dx=px-b->x,dz=pz-b->z,co=cosf(b->angle),si=sinf(b->angle);if(fabsf(dx*co-dz*si)<b->hx+.6f&&fabsf(dx*si+dz*co)<b->hz+.6f)return 1;}return 0;}
-          static void reset_drive(void){x=head.x;z=head.z;heading=head.heading;if(spawnmode){x=(float)((-86.29083+86.463962)/(.277924)*WORLD);z=(float)((36.297650-36.20806)/(.225302)*WORLD);loadcx=-1;loadcz=-1;if(update_tiles()){float best=1e20f;Road*rr=0;for(int k=0;k<9;k++)for(unsigned i=0;i<tiles[k].nr;i++){Road*r=&tiles[k].roads[i];float d=distroad(r,x,z);if(d<best){best=d;rr=r;}}if(rr){x=(rr->x+rr->ex)*.5f;z=(rr->z+rr->ez)*.5f;heading=atan2f(rr->ex-rr->x,rr->ez-rr->z);}}}traffic_reset();speed=0;gear=1;fuel=55;odo=0;damage=0;turn_signal=0;camera=0;loadcx=-1;loadcz=-1;mode=update_tiles()?1:4;nearest();}
-          static void drive(float dt,unsigned buttons,int analog){const Car*c=&cars[carid];int gas=!!(buttons&PSP_CTRL_CROSS),brake=!!(buttons&PSP_CTRL_SQUARE);float steer=clamp((analog-128)/110.f,-1,1);if(fabsf(steer)<.12f)steer=0;if(buttons&PSP_CTRL_LEFT)steer=-1;if(buttons&PSP_CTRL_RIGHT)steer=1;nearest();int off=roaddist>roadwidth*.55f+1;float traction=c->grip*(weather==1?.72f:1)*(off?.6f:1);float maxspeed=c->maxspeed*(off?.35f:1)*(1-damage*.004f);if(!manual){gear=speed<0?0:(int)clamp(1+fabsf(speed)/10,1,6);}float factor=manual?clamp(1.1f-fabsf(fabsf(speed)-(gear-1)*10-5)/35,.25f,1):1;float accel=0;if(gas&&(!consume||fuel>0))accel=c->accel*(1+.13f*tune)*factor*(1-clamp(fabsf(speed)/maxspeed,0,1));if(manual&&gear==0)accel=-accel;if(brake){if(speed>.1f)accel=-c->brake;else if(speed<-.1f&&manual)accel=c->brake;else if(!manual)accel=-2.3f;else accel=0;}if(buttons&PSP_CTRL_CIRCLE){accel=speed>0?-11:speed<0?11:0;traction*=.55f;}if(!gas&&!brake&&!(buttons&PSP_CTRL_CIRCLE))accel=-speed*.12f-(speed>0?.24f:speed<0?-.24f:0);float prev=speed;speed=clamp(speed+accel*dt,-9,maxspeed);if(((!gas&&!brake)||(buttons&PSP_CTRL_CIRCLE)||(brake&&prev>0))&&prev*speed<0)speed=0;float yaw=steer*traction*speed/(c->length*.62f+fabsf(speed)*.58f);heading-=yaw*dt;if(heading>PI*2)heading-=PI*2;if(heading<-PI*2)heading+=PI*2;float nx=clamp(x+sinf(heading)*speed*dt,2,WORLD-2),nz=clamp(z+cosf(heading)*speed*dt,2,WORLD-2);if((hitbuilding(nx,nz)&&!hitbuilding(x,z))||(traffic_hit(nx,nz)&&!traffic_hit(x,z))){if(damageon)damage=(int)clamp(damage+fabsf(speed)*1.3f,0,100);speed=-speed*.12f;}else{x=nx;z=nz;}odo+=fabsf(speed)*dt/1609.344f;lifetime_miles+=fabsf(speed)*dt/1609.344f;if(consume)fuel=clamp(fuel-(.0003f+fabsf(speed)*.00013f+gas*.0015f)*dt,0,55);rpm=clamp(850+fabsf(speed)*430/(gear>0?gear:1)+gas*350,850,6800);audioRPM=rpm;audioSpeed=fabsf(speed);audioLoad=gas?1:.15f;audioCar=carid;if(!update_tiles())mode=4;traffic_step(dt);}
-          static void gu_init(void){sceGuInit();sceGuStart(GU_DIRECT,list);sceGuDrawBuffer(GU_PSM_8888,(void*)0,512);sceGuDispBuffer(W,H,(void*)0x88000,512);sceGuDepthBuffer((void*)0x110000,512);sceGuOffset(2048-W/2,2048-H/2);sceGuViewport(2048,2048,W,H);sceGuDepthRange(65535,0);sceGuScissor(0,0,W,H);sceGuEnable(GU_SCISSOR_TEST);sceGuDepthFunc(GU_GEQUAL);sceGuEnable(GU_DEPTH_TEST);sceGuDisable(GU_CULL_FACE);sceGuDisable(GU_TEXTURE_2D);sceGuEnable(GU_CLIP_PLANES);sceGuShadeModel(GU_SMOOTH);sceGuFinish();sceGuSync(0,0);sceDisplayWaitVblankStart();sceGuDisplay(GU_TRUE);}
-          static Vertex v(float a,float b,float c,uint32_t col){return (Vertex){.u=32.f/512,.t=32.f/512,.color=col,.x=a,.y=b,.z=c};}
-          static void tri(Vertex a,Vertex b,Vertex c){if(nv+3>MAXV)return;worldv[nv++]=a;worldv[nv++]=b;worldv[nv++]=c;}
-          static void quad(Vertex a,Vertex b,Vertex c,Vertex d){tri(a,b,c);tri(a,c,d);}
-          static void material_quad(Vertex a,Vertex b,Vertex c,Vertex d,int mat){
-           float u=((mat%4)*128+2.5f)/512,t=((mat/4)*128+2.5f)/512,w=123.f/512;
-           a.u=u;a.t=t+w;b.u=u+w;b.t=t+w;c.u=u+w;c.t=t;d.u=u;d.t=t;quad(a,b,c,d);
+          cat > Makefile <<'LBU_SOURCE_EOF'
+          .DEFAULT_GOAL := all
+          TARGET = lebanon_unlimited
+          OBJS = game.o
+          
+          game.o: vehicle_mesh_data.h detail_render.h detailed_wheels.h navigation.h environment.h showroom.h scenery.h traffic.h ui.h terrain.h handling.h services.h save.h vehicles.h font.h
+          CFLAGS = -O2 -G0 -Wall -Wextra -std=gnu99
+          LIBS = -lpspgum -lpspgu -lpspge -lpspdisplay -lpspctrl -lpspaudio -lm
+          BUILD_PRX = 1
+          EXTRA_TARGETS = EBOOT.PBP
+          PSP_EBOOT_TITLE = Lebanon Unlimited 0.7
+          PSP_EBOOT_ICON = ICON0.PNG
+          PSPSDK := $(shell psp-config --pspsdk-path)
+          include $(PSPSDK)/lib/build.mak
+          LBU_SOURCE_EOF
+          cat > README.txt <<'LBU_SOURCE_EOF'
+          LEBANON UNLIMITED 0.7 - TOURING EDITION / PSP 3000
+          Original offline driving prototype, not a commercial-quality finished game.
+          
+          INSTALL: Extract Lebanon_Unlimited_v07_PSP; copy the entire PSP folder to the
+          Memory Stick root. In PSP/GAME/LebanonUnlimited07 keep EBOOT.PBP, world.dat,
+          surfaces.rgba, signals.dat and fuel.dat together. terrain.dat is included if USGS elevation
+          retrieval succeeds. No radio, walking, career, or internet in the game.
+          Do not mix 0.4 and 0.5 world files: the binary map format changed to LBU2.
+          
+          CONTROLS: Menu Up/Down selects row; Left/Right or X changes setting; SELECT
+          switches Blair area/downtown; START begins. Analog or D-pad left/right steer;
+          X accelerates; Square brakes/reverses in auto; Circle handbrake; Triangle
+          changes chase/hood camera; L/R turn signals; D-pad up/down manual gears;
+          SELECT full map; START pause and saves garage settings/mileage; paused Square
+          resets drive and Circle returns to menu. HOME opens the PSP exit menu.
+          
+          NEW IN 0.5: 16 original procedural materials in a 512x512 atlas; oriented
+          mapped building footprints (approximated by rotated rectangular bounds), four
+          architectural types, facade details, varied roofs, sidewalks on selected roads,
+          roadside poles, tree variants, sculpted vehicle body shells, differentiated car
+          shapes and engine tones, instrument gauges, three rim finishes and engine tune
+          settings, local traffic following connected road segments with basic one-way
+          rules and following distance, mapped signal points with simulated timings,
+          traffic collision, and persistent garage settings. Terrain.dat is a 1024x1024
+          USGS-derived heightfield if downloaded successfully; HUD says 3DEP or FLAT.
+          OSM building shapes, road widths, lanes and speed limits are approximations;
+          where missing, generic geometry/values are used. Traffic is simplified, not
+          real-world signal timing or a full traffic law simulator. No exact landmark
+          facades, real photographic materials, police, route GPS,
+          full suspension simulation or guaranteed 30 FPS. The actual map remains the
+          approved approximate 25 x 25 km rectangle (local geographic projection).
+          
+          The game build enforces a 2,000,000,000 byte installed size ceiling. No padding.
+          Build logs report actual map counts, terrain status and installed byte count.
+          Host tests use a synthetic fixture and PSP API mocks, not PSP emulation.
+          Real map, PSP SDK build, GPU/audio performance and visual quality need hardware
+          validation. No new firmware or settings changes required.
+          
+          DATA: OpenStreetMap contributors, ODbL 1.0. Raw local OSM PBF, converted JSON,
+          converter, and provenance are provided in the map-source artifact. See
+          https://www.openstreetmap.org/copyright and https://opendatacommons.org/licenses/odbl/1-0/.
+          Terrain: USGS 3DEP bare-earth DEM (public domain), when downloaded. See
+          https://www.usgs.gov/3d-elevation-program and https://elevation.nationalmap.gov/.
+          Materials and vehicle meshes are generated from original source code.
+          
+          NEW IN 0.6: mapped OSM fuel service (stop within 35 m, press Triangle; free in Free Drive), green map symbols, smoother friction-limited steering, rotating wheel mesh, near traffic uses detailed car geometry, distance-prioritized road/building render budget, double yellow lane lines on selected roads. These markings and station signs are illustrative rather than a survey of actual streets. This is a development build, not a finished commercial game.
+          
+          NEW IN 0.7 — TOURING EDITION
+          Six independently shaped indexed vehicle meshes generated from original
+          profiles: 6,024 model vertices and 10,640 triangles across the six cars.
+          The player's car uses the new detailed mesh and 24-segment steering/rotating
+          wheels with five-spoke rims. AI cars use cheaper geometry to conserve PSP
+          performance. Model geometry is generated source data, not handwritten logic.
+          Brake lamps, visual body roll and pitch, camera distance adjustment and
+          atmospheric distance fog are included. Extra scenery includes illustrative
+          porches, chimneys, generic shop awnings, mailboxes, roadside signs and fences.
+          These are not accurate replicas of particular properties or businesses.
+          
+          TRIANGLE on the main menu opens the new 3D garage preview: Left/Right changes
+          car, X or Up/Down changes paint, analog stick orbits, L/R zoom, and Triangle
+          or Circle returns to the menu. Changes are saved in the existing garage file.
+          
+          SELECT while driving opens the full map. Move cursor with analog or D-pad;
+          L/R zooms; X sets a destination marker; Square clears it; Select or Circle
+          returns to driving. The marker arrow and range are straight-line guidance,
+          not turn-by-turn road routing. The overview remains thinned to fit memory.
+          
+          While paused, Triangle toggles detailed versus previous cheaper car model.
+          Select toggles render diagnostics (vertex count and car mesh triangles).
+          Try the cheaper car model if you experience poor frame rate. The full map
+          boundary and 2 GB installed-size cap remain unchanged. All assets are offline.
+          
+          TESTING: Desktop smoke tests cover mesh bounds and indices, all showroom cars,
+          map clipping and navigation, the detail fallback and earlier driving systems.
+          They do not emulate the PSP graphics or audio hardware. No actual PSP FPS or
+          commercial-quality visuals have been verified. USGS terrain is still optional;
+          flat terrain is used if the data download or conversion fails.
+          LBU_SOURCE_EOF
+          cat > detail_render.h <<'LBU_SOURCE_EOF'
+          /* Detailed player vehicle renderer. Geometry is generated offline and compiled
+           * into read-only mesh tables. Nearby traffic retains its inexpensive LOD. */
+          #include "vehicle_mesh_data.h"
+          #include "detailed_wheels.h"
+          
+          static unsigned detail_mesh_triangles;
+          static int use_detail_car = 1;
+          static int display_stats = 0;
+          static int brake_lamps = 0;
+          static int headlights = 0;
+          static float camera_distance = 7.4f;
+          static float camera_height = 2.8f;
+          
+          static uint32_t mesh_color(unsigned material, uint32_t paint_color) {
+              switch (material) {
+                  case 0: return paint_color;
+                  case 1: return C(65, 88, 110);
+                  case 2: return C(30, 33, 35);
+                  case 3: return C(166, 174, 180);
+                  case 4: return brake_lamps ? C(255, 51, 36) : C(179, 24, 32);
+                  case 5: return headlights || night ? C(255, 250, 216) : C(197, 211, 218);
+                  case 6: return C(24, 27, 29);
+                  case 7: return C(213, 139, 31);
+                  default: return paint_color;
+              }
           }
-          static unsigned hash2(int a,int b){unsigned h=(unsigned)a*374761393u+(unsigned)b*668265263u;h=(h^(h>>13))*1274126177u;return h^(h>>16);}
-          static void init_atlas(void){FILE*f=asset_open("surfaces.rgba","rb");if(!f||fread(atlas,1,sizeof(atlas),f)!=sizeof(atlas)){for(unsigned i=0;i<512*512;i++)atlas[i]=C(255,255,255);}if(f)fclose(f);sceKernelDcacheWritebackRange(atlas,sizeof(atlas));}
-          static uint32_t shade(uint32_t col,float f){return C((int)clamp((col&255)*f,0,255),(int)clamp(((col>>8)&255)*f,0,255),(int)clamp(((col>>16)&255)*f,0,255));}
-          static uint32_t lit(uint32_t col){return night?shade(col,.38f):weather==1?shade(col,.75f):col;}
-          static Vertex wv(float px,float py,float pz,uint32_t col){return v(px-x,py+elevation(px,pz)-elevation(x,z),pz-z,lit(col));}
-          static void strip(float ax,float az,float bx,float bz,float width,float y,uint32_t col){
-           float dx=bx-ax,dz=bz-az,len=sqrtf(dx*dx+dz*dz);if(len<.01f)return;
-           float sx=dz/len*width*.5f,sz=-dx/len*width*.5f;
-           int n=realterrain&&sq((ax+bx)*.5f-x)+sq((az+bz)*.5f-z)<125*125?(int)ceilf(len/7):1;
-           for(int i=0;i<n;i++){float a=(float)i/n,b=(float)(i+1)/n;float X=ax+dx*a,Z=az+dz*a,U=ax+dx*b,V=az+dz*b;
-           material_quad(wv(X+sx,y,Z+sz,col),wv(X-sx,y,Z-sz,col),wv(U-sx,y,V-sz,col),wv(U+sx,y,V+sz,col),y<.12f?5:y<.15f?8:y<.18f?1:0);}
+          
+          static Vertex detail_point(const MeshPoint *p, unsigned material, uint32_t paint_color, float si, float co) {
+              float roll = body_roll, pitch = body_pitch;
+              /* Small visual body roll and pitch; wheel ground contact is independent. */
+              float y = p->y + p->x * roll + p->z * pitch;
+              uint32_t color = shade(mesh_color(material, paint_color), p->light);
+              int emissive = (material == 4 && brake_lamps) || (material == 5 && (night || headlights));
+              float U = p->x * co + p->z * si;
+              float Z = -p->x * si + p->z * co;
+              Vertex a = v(U, y + .17f, Z, emissive ? color : lit(color));
+              unsigned mat = material == 0 ? 12 : material == 1 ? 7 : material == 6 ? 13 : 0;
+              float u = clamp(.5f + p->x / 2.5f, .04f, .96f);
+              float t = clamp(.5f + p->y / 4.f - p->z / 12.f, .04f, .96f);
+              a.u = ((mat % 4)*128 + 2.5f + u*123.f)/512.f;
+              a.t = ((mat / 4)*128 + 2.5f + t*123.f)/512.f;
+              return a;
           }
-          static void road_draw(Road*r,int detail){float d=distroad(r,x,z);if(d>430*430)return;if(!detail){float dx=r->ex-r->x,dz=r->ez-r->z,len=hypotf(dx,dz);if(len<.01f)return;float a=dx/len*.35f,b=dz/len*.35f;strip(r->x-a,r->z-b,r->ex+a,r->ez+b,r->width+1.0f,.10f,C(143,136,119));strip(r->x-a,r->z-b,r->ex+a,r->ez+b,r->width,.16f,C(91,94,98));if(d<90*90){float radius=r->width*.5f;for(int i=0;i<8;i++){float aa=i*PI*.25f,bb=(i+1)*PI*.25f;tri(wv(r->x,.16f,r->z,C(80,83,87)),wv(r->x+cosf(aa)*radius,.16f,r->z+sinf(aa)*radius,C(80,83,87)),wv(r->x+cosf(bb)*radius,.16f,r->z+sinf(bb)*radius,C(80,83,87)));}}return;}if(d<155*155&&r->width>=5.5f){float dx=r->ex-r->x,dz=r->ez-r->z,len=sqrtf(dx*dx+dz*dz);if(len<.25f)return;for(float a=0;a<len;a+=9){float b=fminf(a+4,len);strip(r->x+dx*a/len,r->z+dz*a/len,r->x+dx*b/len,r->z+dz*b/len,.12f,.19f,(r->flags&3)?C(227,228,217):C(224,187,56));}float sx=dz/len*(r->width*.5f-.18f),sz=-dx/len*(r->width*.5f-.18f);strip(r->x+sx,r->z+sz,r->ex+sx,r->ez+sz,.095f,.19f,C(215,215,207));strip(r->x-sx,r->z-sz,r->ex-sx,r->ez-sz,.095f,.19f,C(215,215,207));}}
-          static void box3(float cx,float cy,float cz,float hx,float hy,float hz,float ang,uint32_t col){Vertex a[8];float co=cosf(ang),si=sinf(ang);for(int i=0;i<8;i++){float xx=(i&1)?hx:-hx,zz=(i&2)?hz:-hz;a[i]=wv(cx+xx*co+zz*si,cy+((i&4)?hy:-hy),cz-xx*si+zz*co,col);}static const unsigned char faces[5][4]={{0,1,5,4},{1,3,7,5},{3,2,6,7},{2,0,4,6},{4,5,7,6}};float s[5]={.72f,.82f,.68f,.9f,1};for(int j=0;j<5;j++){Vertex q[4];for(int i=0;i<4;i++){q[i]=a[faces[j][i]];q[i].color=shade(q[i].color,s[j]);}quad(q[0],q[1],q[2],q[3]);}}
-          static void carbox(float lx,float ly,float lz,float hx,float hy,float hz,uint32_t c){ly+=.17f;float si=sinf(heading),co=cosf(heading);box3(x+lx*co+lz*si,ly,z-lx*si+lz*co,hx,hy,hz,heading,c);}
-          static void car_prism(float lo,float hi,float w0,float w1,float z0,float z1,float a0,float a1,uint32_t wall,uint32_t top){
-           float si=sinf(heading),co=cosf(heading);Vertex q[8];for(int i=0;i<8;i++){int upper=i&4;float lx=(i&1?1:-1)*(upper?w1:w0),lz=(i&2)?(upper?a1:z1):(upper?a0:z0);q[i]=wv(x+lx*co+lz*si,(upper?hi:lo)+.17f,z-lx*si+lz*co,wall);}static const unsigned char f[5][4]={{0,1,5,4},{1,3,7,5},{3,2,6,7},{2,0,4,6},{4,5,7,6}};for(int j=0;j<5;j++){Vertex a=q[f[j][0]],b=q[f[j][1]],c=q[f[j][2]],d=q[f[j][3]];uint32_t color=lit(j==4?top:wall);a.color=b.color=c.color=d.color=shade(color,j==4?1:j%2?.78f:.9f);material_quad(a,b,c,d,j==4?12:wall==C(53,81,102)?7:12);}}
-          static Vertex carpoint(float a,float b,float c,uint32_t col){float si=sinf(heading),co=cosf(heading);return v(a*co+c*si,b+.17f,-a*si+c*co,lit(col));}
-          static void wheel(float lx,float lz,float r){for(int i=0;i<12;i++){float a=i*PI/6,b=(i+1)*PI/6;float outer=lx+(lx<0?-.12f:.12f),inner=lx+(lx<0?.12f:-.12f);Vertex p=carpoint(outer,r+cosf(a)*r,lz+sinf(a)*r,C(26,28,29)),q=carpoint(outer,r+cosf(b)*r,lz+sinf(b)*r,C(35,36,37));quad(p,q,carpoint(inner,r+cosf(b)*r,lz+sinf(b)*r,C(24,25,26)),carpoint(inner,r+cosf(a)*r,lz+sinf(a)*r,C(24,25,26)));tri(carpoint(outer,r,lz,C(52,54,58)),p,q);tri(carpoint(outer+(lx<0?-.003f:.003f),r,lz,C(135,141,147)),carpoint(outer+(lx<0?-.003f:.003f),r+cosf(a)*r*.68f,lz+sinf(a)*r*.68f,(wheelstyle==1?C(80,84,88):wheelstyle==2?C(213,177,87):C(177,182,185))),carpoint(outer+(lx<0?-.003f:.003f),r+cosf(b)*r*.68f,lz+sinf(b)*r*.68f,C(100,105,109)));}}
-          #include "vehicles.h"
-          static void car_draw(void){
-           const Car*c=&cars[carid];uint32_t col=paintid<0?c->color:paint[paintid];float l=c->length*.5f,w=c->width*.5f,h=c->height;int pickup=carid==2,suv=carid==5,exotic=carid==4;
-           /* Layered bumper, shoulder, bonnet, cabin and distinct body style. */
-           body_shell(c,col);
-           float cab0=pickup?-.08f:suv?-.78f:exotic?-.66f:-.58f,cab1=pickup?.64f:suv?.65f:exotic?.12f:.51f;
-           car_prism(h*.61f,h*.98f,w*.82f,w*.66f,l*cab0,l*cab1,l*(cab0+.16f),l*(cab1-.24f),C(53,81,102),col);
-           if(pickup){carbox(0,h*.62f,-l*.59f,w*.72f,.035f,l*.29f,C(40,43,45));for(int a=-1;a<=1;a+=2)carbox(a*w*.84f,h*.64f,-l*.57f,.07f,.08f,l*.34f,col);}
-           if(exotic){carbox(0,h*.65f,-l*.79f,w*.68f,.05f,.12f,C(44,47,51));}
-           for(int a=-1;a<=1;a+=2){carbox(a*w*.96f,h*.57f,l*.31f,.075f,.055f,.13f,col);carbox(a*w*.93f,h*.38f,-l*.05f,.025f,.017f,l*.25f,C(40,43,43));carbox(a*w*.93f,h*.57f,-l*.10f,.027f,.025f,.12f,C(183,187,183));}
-           carbox(0,.32f,-l-.02f,w*.83f,.08f,.055f,C(42,43,45));carbox(0,.37f,l+.015f,w*.65f,.08f,.04f,C(31,34,36));
-           for(int a=-1;a<=1;a+=2)for(int b=-1;b<=1;b+=2)wheel(a*w*.91f,b*l*.64f,(pickup||suv)?.39f:.33f);
-           for(int a=-1;a<=1;a+=2){uint32_t rear=turn_signal==(a>0?1:2)&&((sceKernelGetSystemTimeLow()/350000)&1)?C(255,172,30):C(205,30,32);carbox(a*w*.68f,h*.43f,-l-.015f,w*.22f,.085f,.04f,rear);carbox(a*w*.68f,h*.45f,l+.015f,w*.22f,.075f,.04f,C(235,235,209));carbox(a*w*.63f,.27f,-l-.04f,.10f,.065f,.06f,C(112,115,116));}
-           carbox(0,.40f,-l-.03f,.22f,.08f,.035f,C(218,220,214));
-           if(camera==0)for(int i=0;i<12;i++){float a=i*PI/6,b=(i+1)*PI/6;tri(carpoint(0,.025f,0,C(49,53,44)),carpoint(cosf(a)*w*1.13f,.025f,sinf(a)*l*1.03f,C(57,64,49)),carpoint(cosf(b)*w*1.13f,.025f,sinf(b)*l*1.03f,C(57,64,49)));}
+          
+          static void draw_player_mesh(void) {
+              const Car *c = &cars[carid];
+              const VehicleMesh *mesh = &vehicle_meshes[carid];
+              uint32_t color = paintid < 0 ? c->color : paint[paintid];
+              detail_mesh_triangles = 0;
+              float si=sinf(heading),co=cosf(heading);
+              for (unsigned i = 0; i < mesh->nf; ++i) {
+                  const MeshFace *face = &mesh->faces[i];
+                  if (nv + 3 > MAXV) break;
+                  tri(detail_point(&mesh->points[face->a], face->material, color, si, co),
+                      detail_point(&mesh->points[face->b], face->material, color, si, co),
+                      detail_point(&mesh->points[face->c], face->material, color, si, co));
+                  ++detail_mesh_triangles;
+              }
+              float l = c->length*.5f, w = c->width*.5f;
+              for (int a = -1; a <= 1; a += 2) {
+                  for (int b = -1; b <= 1; b += 2) {
+                      detail_wheel(a*w*.91f, b*l*.64f, carid==2 || carid==5 ? .39f : .33f);
+                  }
+                  if (turn_signal == (a > 0 ? 1 : 2) && ((int)(simtime*3)&1)) {
+                      carbox(a*w*.85f, c->height*.43f, -l-.035f, .06f,.05f,.018f,C(255,168,28));
+                  }
+              }
+              /* Dark contact patch, elevated slightly above the road to reduce z-fighting. */
+              for (int i = 0; i < 24; ++i) {
+                  float a = i*PI/12, b = (i+1)*PI/12;
+                  Vertex p = carpoint(0,.025f,0,C(40,44,40));
+                  Vertex q = carpoint(cosf(a)*w*1.15f,.025f,sinf(a)*l*1.05f,C(61,67,57));
+                  Vertex r = carpoint(cosf(b)*w*1.15f,.025f,sinf(b)*l*1.05f,C(61,67,57));
+                  tri(p,q,r);
+              }
           }
-          #include "scenery.h"
-          static void draw_traffic(void){float ox=x,oz=z,oh=heading;int old=carid,op=paintid,os=turn_signal,oc=camera;camera=1;turn_signal=0;
-           for(int i=0;i<TRAFFIC_MAX&&nv<MAXV-1600;i++)if(ai[i].active&&sq(ai[i].x-ox)+sq(ai[i].z-oz)<220*220){Traffic*a=&ai[i];carid=a->kind;paintid=(i+2)%6;const Car*c=&cars[carid];/* simplified traffic mesh in player-relative coordinates */box3(a->x,.54f,a->z,c->width*.49f,.31f,c->length*.48f,a->heading,paint[paintid]);box3(a->x,c->height*.73f,a->z,c->width*.36f,c->height*.24f,c->length*.27f,a->heading,C(75,101,121));float si=sinf(a->heading),co=cosf(a->heading);for(int k=-1;k<=1;k+=2)for(int j=-1;j<=1;j+=2){float lx=k*c->width*.45f,lz=j*c->length*.32f;box3(a->x+lx*co+lz*si,.29f,a->z-lx*si+lz*co,.11f,.28f,.28f,a->heading,C(29,30,31));}}
-           x=ox;z=oz;heading=oh;carid=old;paintid=op;turn_signal=os;camera=oc;}
-          typedef struct {float x,z,h;} Tree;
-          static Tree scenery[289];static int treecount=0,treecx=-999,treecz=-999;
-          static void update_scenery(void){int cx=(int)floorf(x/24),cz=(int)floorf(z/24);if(cx==treecx&&cz==treecz)return;treecx=cx;treecz=cz;treecount=0;
-           for(int j=-9;j<=9;j++)for(int i=-9;i<=9;i++){int gx=cx+i,gz=cz+j;unsigned h=hash2(gx,gz);if(h%3==0||treecount>=289)continue;float X=gx*24+3+(h%17),Z=gz*24+3+((h>>8)%17);if(X<0||Z<0||X>WORLD||Z>WORLD||sq(X-x)+sq(Z-z)>220*220||hitbuilding(X,Z))continue;int clear=1;for(int k=0;k<9&&clear;k++)for(unsigned a=0;a<tiles[k].nr;a++){Road*r=&tiles[k].roads[a];if(fabsf(X-r->x)>40||fabsf(Z-r->z)>40)continue;if(distroad(r,X,Z)<sq(r->width*.5f+5)){clear=0;break;}}if(clear)scenery[treecount++]=(Tree){X,Z,4+(h%6)};}}
-          static void draw_world(void){nv=0;drawnb=nearbyb=0;
-           if(camera==0){car_draw();}draw_traffic();ground_draw();draw_signals();
-           for(int ring=0;ring<3;ring++)for(int k=0;k<9;k++)for(unsigned i=0;i<tiles[k].nb;i++){Building*b=&tiles[k].buildings[i];float d=sq(b->x-x)+sq(b->z-z);if(ring==0&&d<420*420)nearbyb++;if(d<(ring==0?0:ring==1?110*110:220*220)||d>=(ring==0?110*110:ring==1?220*220:420*420)||nv>32000)continue;building_draw(b,d);drawnb++;}
-           for(int ring=0;ring<2;ring++)for(int k=0;k<9;k++)for(unsigned i=0;i<tiles[k].nr;i++){Road*r=&tiles[k].roads[i];float d=distroad(r,x,z);if(nv<46000&&(ring==0?d<130*130:d>=130*130))road_draw(r,0);}
-           for(int k=0;k<9;k++)for(unsigned i=0;i<tiles[k].nr;i++)if(nv<53000){road_draw(&tiles[k].roads[i],1);roadside(&tiles[k].roads[i]);}
-           update_scenery();for(int i=0;i<treecount&&nv<MAXV-500;i++){Tree*t=&scenery[i];if(sq(t->x-x)+sq(t->z-z)<195*195)tree_draw(t->x,t->z,t->h);}
+          LBU_SOURCE_EOF
+          cat > detailed_wheels.h <<'LBU_SOURCE_EOF'
+          /* Higher-detail wheel geometry for the player's vehicle. The sidewall rotates
+           * with distance travelled, front wheels steer, rim finish remains selectable. */
+          static Vertex wheel_local(float lx,float lz,float axle,float y,float z0,
+                                    float angle,uint32_t col) {
+              float si=sinf(angle),co=cosf(angle);
+              return carpoint(lx+axle*co+z0*si,y,lz-axle*si+z0*co,col);
           }
-          static void ht(Vertex a,Vertex b,Vertex c){if(nh+3>MAXV)return;hudv[nh++]=(HudVertex){a.color,a.x,a.y,a.z};hudv[nh++]=(HudVertex){b.color,b.x,b.y,b.z};hudv[nh++]=(HudVertex){c.color,c.x,c.y,c.z};}
-          static void rect(float a,float b,float c,float d,uint32_t col){Vertex p=v(a,b,0,col),q=v(a+c,b,0,col),r=v(a+c,b+d,0,col),s=v(a,b+d,0,col);ht(p,q,r);ht(p,r,s);}
-          static void text(int a,int b,int size,const char*s,uint32_t col){for(;*s;s++,a+=size*7){unsigned ch=(unsigned char)toupper((unsigned char)*s);if(ch<32||ch>95)ch=63;for(int row=0;row<8;row++)for(int bit=0;bit<8;bit++)if(font[ch-32][row]&(1<<bit))rect(a+(bit==7?6:bit)*size,b+row*size,size,size,col);}}
-          static void line2(float a,float b,float c,float d,float w,uint32_t col){float dx=c-a,dy=d-b,l=sqrtf(dx*dx+dy*dy);if(l<.01f)return;float sx=-dy/l*w*.5f,sy=dx/l*w*.5f;Vertex p=v(a+sx,b+sy,0,col),q=v(c+sx,d+sy,0,col),r=v(c-sx,d-sy,0,col),s=v(a-sx,b-sy,0,col);ht(p,q,r);ht(p,r,s);}
-          static uint32_t white=0xfff2f2f2,accent=0xffe3ca4d,dim=0xff9b9b9b;
-          #include "ui.h"
-          static void map_draw(void){rect(0,0,W,H,C(18,30,34));text(12,9,1,"LEBANON TN  /  25 X 25 KM  /  1:1",white);rect(125,23,231,231,C(39,55,46));float s=231/WORLD;unsigned stride=head.nmap>8500?(head.nmap+8499)/8500:1;for(unsigned i=0;i<head.nmap;i+=stride){Line*r=&overview[i];line2(125+r->x*s,23+r->z*s,125+r->ex*s,23+r->ez*s,.7f,C(157,164,151));}rect(125+x*s-2,23+z*s-2,5,5,accent);text(12,252,1,"SELECT OR CIRCLE: RETURN",white);text(367,30,1,"NORTH",dim);text(367,47,1,"UP",dim);}
-          static void frame(void){sceGuStart(GU_DIRECT,list);sceGuDepthMask(GU_FALSE);sceGuClearColor(night?C(8,15,30):weather?C(132,150,158):C(133,185,224));sceGuClearDepth(0);sceGuClear(GU_COLOR_BUFFER_BIT|GU_DEPTH_BUFFER_BIT);if(mode==1||mode==2){sceGuEnable(GU_DEPTH_TEST);sceGuDepthMask(GU_FALSE);sceGuEnable(GU_TEXTURE_2D);sceGuTexMode(GU_PSM_8888,0,0,GU_FALSE);sceGuTexImage(0,512,512,512,atlas);sceGuTexFunc(GU_TFX_MODULATE,GU_TCC_RGB);sceGuTexFilter(GU_LINEAR,GU_LINEAR);sceGuTexWrap(GU_CLAMP,GU_CLAMP);sceGuTexScale(1,1);sceGuTexOffset(0,0);sceGumMatrixMode(GU_PROJECTION);sceGumLoadIdentity();sceGumPerspective(64,480.f/272.f,.35f,600);sceGumMatrixMode(GU_VIEW);sceGumLoadIdentity();float si=sinf(heading),co=cosf(heading);ScePspFVector3 eye={camera?si*1.7f:-si*8.2f,(camera?1.45f:3.1f)+elevation(x+(camera?si*1.7f:-si*8.2f),z+(camera?co*1.7f:-co*8.2f))-elevation(x,z),camera?co*1.7f:-co*8.2f},target={si*12,.9f+elevation(x+si*12,z+co*12)-elevation(x,z),co*12},up={0,1,0};sceGumLookAt(&eye,&target,&up);sceGumMatrixMode(GU_MODEL);sceGumLoadIdentity();draw_world();if(nv){sceKernelDcacheWritebackRange(worldv,nv*sizeof(Vertex));sceGumDrawArray(GU_TRIANGLES,GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D,nv,0,worldv);}}
-           sceGuDisable(GU_TEXTURE_2D);sceGuDisable(GU_DEPTH_TEST);sceGuDepthMask(GU_TRUE);nh=0;if(mode==0)menu_draw();else if(mode==3)map_draw();else if(mode==4){rect(0,0,W,H,C(21,28,36));text(12,35,2,"MAP ERROR",white);text(12,85,1,err,accent);text(12,110,1,"COPY EBOOT.PBP AND WORLD.DAT TOGETHER",white);text(12,135,1,"PRESS HOME TO EXIT",dim);}else{hud();if(mode==2){rect(100,76,280,122,C(20,28,37));text(130,92,2,"PAUSED",white);text(120,121,1,"START - RESUME",white);text(120,140,1,"SQUARE - RESET DRIVE",white);text(120,159,1,"CIRCLE - MAIN MENU",white);}}if(nh){sceKernelDcacheWritebackRange(hudv,nh*sizeof(HudVertex));sceGuDrawArray(GU_TRIANGLES,GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_2D,nh,0,hudv);}sceGuFinish();sceGuSync(0,0);sceDisplayWaitVblankStart();sceGuSwapBuffers();}
-          static void change(int d){switch(menu){case 0:carid=(carid+6+d)%6;paintid=-1;break;case 1:paintid=(paintid+1+7+d)%7-1;break;case 2:manual=!manual;break;case 3:night=!night;break;case 4:weather=!weather;break;case 5:consume=!consume;break;case 6:damageon=!damageon;break;case 7:traffic_density=(traffic_density+3+d)%3;break;case 8:wheelstyle=(wheelstyle+3+d)%3;break;case 9:tune=(tune+3+d)%3;break;}}
-          int main(int argc,char **argv){callbacks();set_install_dir(argc>0?argv[0]:0);sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);gu_init();if(!openmap(argc>0?argv[0]:0))mode=4;terrain_load();signals_load();settings_load();init_atlas();int th=sceKernelCreateThread("Engine",audio_thread,0x18,0x4000,PSP_THREAD_ATTR_USER,0);if(th>=0)sceKernelStartThread(th,0,0);unsigned last=0,now=sceKernelGetSystemTimeLow();while(running){SceCtrlData p;memset(&p,0,sizeof(p));sceCtrlPeekBufferPositive(&p,1);unsigned edge=p.Buttons&~last;last=p.Buttons;unsigned t=sceKernelGetSystemTimeLow();float dt=clamp((t-now)/1000000.f,.001f,.10f);now=t;if(mode==0){if(edge&PSP_CTRL_SELECT)spawnmode=!spawnmode;if(edge&PSP_CTRL_UP)menu=(menu+10)%11;if(edge&PSP_CTRL_DOWN)menu=(menu+1)%11;if(edge&PSP_CTRL_LEFT)change(-1);if(edge&PSP_CTRL_RIGHT)change(1);if((edge&PSP_CTRL_START)||((edge&PSP_CTRL_CROSS)&&menu==10)){settings_save();reset_drive();}else if(edge&PSP_CTRL_CROSS)change(1);}else if(mode==1){if(edge&PSP_CTRL_START){settings_save();mode=2;}else if(edge&PSP_CTRL_SELECT)mode=3;else{if(edge&PSP_CTRL_TRIANGLE)camera=!camera;if(edge&PSP_CTRL_LTRIGGER)turn_signal=turn_signal==1?0:1;if(edge&PSP_CTRL_RTRIGGER)turn_signal=turn_signal==2?0:2;if(manual&&edge&PSP_CTRL_UP)gear=(int)clamp(gear+1,0,6);if(manual&&edge&PSP_CTRL_DOWN)gear=(int)clamp(gear-1,0,6);drive(dt,p.Buttons,p.Lx);}}else if(mode==2){if(edge&PSP_CTRL_START)mode=1;else if(edge&PSP_CTRL_SQUARE)reset_drive();else if(edge&PSP_CTRL_CIRCLE)mode=0;}else if(mode==3&&(edge&(PSP_CTRL_SELECT|PSP_CTRL_CIRCLE)))mode=1;engineon=mode==1;frame();}sceGuTerm();sceKernelExitGame();return 0;}
+          
+          static Vertex rim_point(float lx,float lz,float r,float axle,float radius,
+                                  float phase,float steer,uint32_t col) {
+              return wheel_local(lx,lz,axle,r+cosf(phase)*radius,sinf(phase)*radius,steer,col);
+          }
+          
+          static void detail_wheel(float lx,float lz,float r) {
+              const int slices=24;
+              float side=lx<0?-1.f:1.f;
+              float steer=lz>0?-steer_state*.50f:0;
+              float width=(carid==2||carid==5)?.28f:.24f;
+              float outer=width*.5f*side,inner=-outer;
+              float rim_outer=outer+.008f*side;
+              float rim_radius=r*.72f;
+              uint32_t rubber=C(25,27,29), tread=C(39,41,42), sidewall=C(29,31,33);
+              uint32_t silver=wheelstyle==1?C(81,87,92):wheelstyle==2?C(221,187,102):C(183,192,201);
+              uint32_t dark=shade(silver,.53f), highlight=shade(silver,1.25f);
+              for(int i=0;i<slices;i++) {
+                  float a=i*2*PI/slices+wheel_spin,b=(i+1)*2*PI/slices+wheel_spin;
+                  /* Tread has three width bands with chamfered shoulders. */
+                  Vertex o0=rim_point(lx,lz,r,outer,r*.96f,a,steer,sidewall);
+                  Vertex o1=rim_point(lx,lz,r,outer,r*.96f,b,steer,sidewall);
+                  Vertex t0=rim_point(lx,lz,r,outer*.78f,r,a,steer,tread);
+                  Vertex t1=rim_point(lx,lz,r,outer*.78f,r,b,steer,tread);
+                  Vertex k0=rim_point(lx,lz,r,inner*.78f,r,a,steer,(i%2)?tread:rubber);
+                  Vertex k1=rim_point(lx,lz,r,inner*.78f,r,b,steer,(i%2)?tread:rubber);
+                  Vertex in0=rim_point(lx,lz,r,inner,r*.96f,a,steer,sidewall);
+                  Vertex in1=rim_point(lx,lz,r,inner,r*.96f,b,steer,sidewall);
+                  quad(o0,o1,t1,t0);quad(t0,t1,k1,k0);quad(k0,k1,in1,in0);
+                  Vertex ro0=rim_point(lx,lz,r,rim_outer,rim_radius,a,steer,rubber);
+                  Vertex ro1=rim_point(lx,lz,r,rim_outer,rim_radius,b,steer,rubber);
+                  quad(o0,o1,ro1,ro0);
+                  Vertex ri0=rim_point(lx,lz,r,rim_outer,rim_radius*.88f,a,steer,silver);
+                  Vertex ri1=rim_point(lx,lz,r,rim_outer,rim_radius*.88f,b,steer,dark);
+                  ro0.color=lit(highlight);ro1.color=lit(silver);
+                  quad(ro0,ro1,ri1,ri0);
+                  /* Brake rotor is recessed behind the spokes. */
+                  Vertex center=wheel_local(lx,lz,rim_outer-.035f*side,r,0,steer,C(80,82,82));
+                  tri(center,rim_point(lx,lz,r,rim_outer-.035f*side,rim_radius*.77f,a,steer,C(95,98,99)),
+                             rim_point(lx,lz,r,rim_outer-.035f*side,rim_radius*.77f,b,steer,C(62,65,66)));
+              }
+              for(int i=0;i<5;i++) {
+                  float a=wheel_spin+i*2*PI/5;
+                  Vertex p=rim_point(lx,lz,r,rim_outer+.006f*side,rim_radius*.25f,a-.25f,steer,silver);
+                  Vertex q=rim_point(lx,lz,r,rim_outer+.006f*side,rim_radius*.25f,a+.25f,steer,dark);
+                  Vertex u=rim_point(lx,lz,r,rim_outer+.006f*side,rim_radius*.90f,a+.08f,steer,silver);
+                  Vertex v0=rim_point(lx,lz,r,rim_outer+.006f*side,rim_radius*.90f,a-.08f,steer,highlight);
+                  quad(p,q,u,v0);
+              }
+              for(int i=0;i<12;i++) {
+                  float a=i*PI/6,b=(i+1)*PI/6;
+                  tri(wheel_local(lx,lz,rim_outer+.012f*side,r,0,steer,silver),
+                      rim_point(lx,lz,r,rim_outer+.012f*side,rim_radius*.22f,a,steer,dark),
+                      rim_point(lx,lz,r,rim_outer+.012f*side,rim_radius*.22f,b,steer,highlight));
+              }
+          }
+          LBU_SOURCE_EOF
+          cat > environment.h <<'LBU_SOURCE_EOF'
+          /* Additional roadside details. Placement is deterministic and illustrative;
+           * real mapped roads/buildings/fuel stations remain the geographic foundation. */
+          static int environment_budget = 0;
+          
+          static void sign_panel(float X,float Z,float angle,float y,uint32_t color) {
+              box3(X,y*.5f,Z,.035f,y*.5f,.035f,angle,C(143,150,151));
+              box3(X,y,Z,.28f,.36f,.035f,angle,C(231,232,221));
+              float si=sinf(angle),co=cosf(angle);
+              box3(X+si*.040f,y,Z+co*.040f,.23f,.30f,.010f,angle,color);
+              /* Simple stripe makes the sign recognisable without fake speed numerals. */
+              box3(X+si*.055f,y+.08f,Z+co*.055f,.17f,.018f,.005f,angle,C(235,235,225));
+          }
+          
+          static void fence_run(float X,float Z,float U,float V) {
+              float dx=U-X,dz=V-Z,len=hypotf(dx,dz);
+              if(len<5||len>24)return;
+              int segments=(int)ceilf(len/3.0f);
+              for(int i=0;i<=segments;i++) {
+                  float f=(float)i/segments;
+                  box3(X+dx*f,.55f,Z+dz*f,.065f,.55f,.065f,0,C(122,100,72));
+              }
+              strip(X,Z,U,V,.08f,.49f,C(154,128,93));
+              strip(X,Z,U,V,.08f,.91f,C(158,131,95));
+          }
+          
+          static void residential_mailbox(float X,float Z,float angle) {
+              box3(X,.57f,Z,.045f,.57f,.045f,angle,C(132,117,94));
+              box3(X,1.15f,Z,.17f,.13f,.28f,angle,C(56,65,67));
+              box3(X,1.28f,Z,.13f,.045f,.27f,angle,C(72,79,78));
+              float si=sinf(angle),co=cosf(angle);
+              box3(X+co*.18f,1.21f,Z-si*.18f,.014f,.065f,.09f,angle,C(188,46,40));
+          }
+          
+          static void building_extras(const Building *b,float distance) {
+              if(distance>95*95||nv>MAXV-4000)return;
+              float si=sinf(b->angle),co=cosf(b->angle);
+              float X=b->x,Z=b->z,A=b->hx,B=b->hz;
+              if(b->kind==0&&A>2.8f&&B>2.8f) {
+                  /* Chimney, porch deck, columns and roof cap. */
+                  float ridge=fminf(3.2f,fminf(A,B)*.53f);
+                  float cx=X+.3f*A*co-.3f*B*si,cz=Z-.3f*A*si-.3f*B*co;
+                  box3(cx,b->h+ridge*.55f,cz,.32f,.95f,.31f,b->angle,C(121,78,62));
+                  box3(cx,b->h+ridge*.55f+.97f,cz,.39f,.065f,.37f,b->angle,C(127,129,121));
+                  float px=X-(B+.80f)*si,pz=Z-(B+.80f)*co;
+                  float pw=fminf(A*.52f,2.6f);
+                  box3(px,.16f,pz,pw,.16f,.90f,b->angle,C(163,157,143));
+                  for(int side=-1;side<=1;side+=2) {
+                      float lx=side*(pw-.18f),lz=-B-1.45f;
+                      box3(X+lx*co+lz*si,1.45f,Z-lx*si+lz*co,.07f,1.25f,.07f,b->angle,C(219,215,201));
+                  }
+                  box3(px,2.73f,pz,pw+.12f,.10f,.97f,b->angle,C(98,91,79));
+              } else if(b->kind==1&&A>3&&B>3) {
+                  float px=X-(B+.55f)*si,pz=Z-(B+.55f)*co;
+                  float aw=fminf(A*.85f,8.f);
+                  box3(px,2.9f,pz,aw,.12f,.68f,b->angle,C(86,103,92));
+                  box3(px,3.05f,pz,aw,.075f,.70f,b->angle,C(154,164,149));
+                  /* Small generic storefront panels, not invented business identities. */
+                  box3(X-(B+.045f)*si,3.65f,Z-(B+.045f)*co,fminf(A*.5f,3),.22f,.025f,b->angle,C(207,209,192));
+              }
+          }
+          
+          static void environment_draw(void) {
+              int start=nv;
+              for(int k=0;k<9&&nv<MAXV-3500;k++) {
+                  for(unsigned i=0;i<tiles[k].nb&&nv<MAXV-3500;i++) {
+                      Building *b=&tiles[k].buildings[i];
+                      float d=sq(b->x-x)+sq(b->z-z);
+                      building_extras(b,d);
+                  }
+              }
+              for(int k=0;k<9&&nv<MAXV-2200;k++) {
+                  for(unsigned i=0;i<tiles[k].nr&&nv<MAXV-2200;i++) {
+                      Road *r=&tiles[k].roads[i];
+                      if(distroad(r,x,z)>100*100)continue;
+                      float dx=r->ex-r->x,dz=r->ez-r->z,len=hypotf(dx,dz);
+                      if(len<12)continue;
+                      float nx=dz/len,nz=-dx/len,angle=atan2f(dx,dz);
+                      float midX=(r->x+r->ex)*.5f,midZ=(r->z+r->ez)*.5f;
+                      unsigned h=hash2((int)r->x,(int)r->z);
+                      float off=r->width*.5f+2.2f;
+                      float X=midX+nx*off,Z=midZ+nz*off;
+                      if(hitbuilding(X,Z))continue;
+                      if(h%29==0)sign_panel(X,Z,angle,2.2f,C(94,108,104));
+                      else if(r->mph<=35&&r->width<8&&h%9==0)residential_mailbox(X,Z,angle);
+                      else if(r->mph>=40&&!(r->flags&4)&&h%11==0) {
+                          float aX=r->x+nx*(off+2),aZ=r->z+nz*(off+2);
+                          float bX=r->ex+nx*(off+2),bZ=r->ez+nz*(off+2);
+                          if(!hitbuilding(aX,aZ)&&!hitbuilding(bX,bZ))fence_run(aX,aZ,bX,bZ);
+                      }
+                  }
+              }
+              environment_budget=nv-start;
+          }
           LBU_SOURCE_EOF
           cat > font.h <<'LBU_SOURCE_EOF'
           static const unsigned char font[64][8]={
@@ -224,179 +416,190 @@ jobs:
           {0,0,0,0,0,0,0,0},
           };
           LBU_SOURCE_EOF
-          cat > terrain.h <<'LBU_SOURCE_EOF'
-          /* The height field is sampled in world coordinates; data is USGS 3DEP when present. */
-          #define DEM_N 1024
-          static uint16_t *heightfield;
-          static int realterrain;
-          static char install_dir[512]="";
-          static FILE *asset_open(const char *name,const char *mode){
-           char path[768]; snprintf(path,sizeof(path),"%s%s",install_dir,name);
-           FILE *f=fopen(path,mode); if(!f&&install_dir[0])f=fopen(name,mode);return f;
+          cat > game.c <<'LBU_SOURCE_EOF'
+          /* Lebanon Unlimited 0.7 - original offline PSP driving prototype. */
+          #include <pspkernel.h>
+          #include <pspdisplay.h>
+          #include <pspctrl.h>
+          #include <pspgu.h>
+          #include <pspgum.h>
+          #include <pspaudio.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <math.h>
+          #include <ctype.h>
+          #include "font.h"
+          PSP_MODULE_INFO("Lebanon Unlimited",0,0,1);
+          PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER|PSP_THREAD_ATTR_VFPU);
+          #define W 480
+          #define H 272
+          #define GRID 50
+          #define WORLD 25000.f
+          #define TILE 500.f
+          #define PI 3.14159265358979323846f
+          #define MAXV 60000
+          #define C(r,g,b) (0xff000000u|((uint32_t)(b)<<16)|((uint32_t)(g)<<8)|(uint32_t)(r))
+          typedef struct {float x,z,ex,ez,width,mph;char name[48];uint32_t flags;} Road;
+          typedef struct {float x,z,hx,hz,h,angle;uint32_t color,kind;} Building;
+          typedef struct {uint32_t ro,nr,bo,nb;} Index;
+          typedef struct {float x,z,ex,ez;} Line;
+          typedef struct {char magic[4];float x,z,heading;uint32_t nmap,nbuild;} Header;
+          typedef struct {int id;Road *roads;Building *buildings;unsigned nr,nb;} Tile;
+          typedef struct {float u,t;uint32_t color;float x,y,z;} Vertex;
+          typedef struct {const char *name;float maxspeed,accel,brake,grip,weight,length,width,height;uint32_t color;int drive;} Car;
+          static const Car cars[]={
+           {"KAITO METRO",49,3.1f,7.7f,.88f,1210,4.3f,1.72f,1.45f, C(160,177,190),0},
+           {"FALCON STALLION GT",70,5.8f,8.5f,.92f,1650,4.7f,1.9f,1.37f,C(43,90,176),1},
+           {"RIDGELINE 1500",47,3.4f,6.8f,.81f,2200,5.5f,2.02f,1.94f,C(167,55,42),2},
+           {"KAITO RS4 TURBO",67,5.4f,8.7f,1.04f,1480,4.5f,1.79f,1.42f,C(42,132,205),2},
+           {"VELOCITA V10",87,7.6f,10.2f,1.08f,1470,4.35f,2.0f,1.16f,C(225,174,28),2},
+           {"MONARCH EXECUTIVE",52,3.6f,7.0f,.8f,2550,5.25f,2.0f,1.93f,C(40,44,51),2}};
+          static const uint32_t paint[]={C(205,210,214),C(38,90,176),C(175,45,37),C(32,34,39),C(230,182,36),C(45,120,76)};
+          static const char *paintname[]={"SILVER","BLUE","RED","BLACK","GOLD","GREEN"};
+          static unsigned int __attribute__((aligned(16))) list[262144];
+          typedef struct {uint32_t color;float x,y,z;} HudVertex;
+          static Vertex __attribute__((aligned(16))) worldv[MAXV];
+          static HudVertex __attribute__((aligned(16))) hudv[MAXV];
+          static uint32_t __attribute__((aligned(64))) atlas[512*512];
+          static int nv,nh,drawnb,nearbyb,spawnmode; static Header head;static Index idx[GRID*GRID];static Line *overview;static Tile tiles[9];static FILE *mapfile;
+          static float x,z,heading,speed,fuel=55,odo,rpm=850;static int gear=1,manual=0,carid=1,paintid=-1,night=0,weather=0,consume=1,damageon=1,camera=0,turn_signal=0,menu=0,mode=0,damage=0;
+          static int loadcx=-1,loadcz=-1;static char roadname[48]="",err[128]="";static float roadmph=25,roaddist=999,roadwidth=6;
+          static volatile int running=1,engineon=0;static volatile float audioRPM=850,audioSpeed=0,audioLoad=0;static volatile int audioCar=1;
+          static float clamp(float v,float a,float b){return v<a?a:v>b?b:v;}
+          static float sq(float v){return v*v;}
+          #include "terrain.h"
+          #include "traffic.h"
+          #include "save.h"
+          #include "services.h"
+          #include "handling.h"
+          static int exit_cb(int a,int b,void *c){(void)a;(void)b;(void)c;running=0;sceKernelExitGame();return 0;}
+          static int callback_thread(SceSize a,void*b){(void)a;(void)b;int cb=sceKernelCreateCallback("Exit",exit_cb,0);if(cb>=0)sceKernelRegisterExitCallback(cb);sceKernelSleepThreadCB();return 0;}
+          static void callbacks(void){int th=sceKernelCreateThread("Callbacks",callback_thread,0x11,0x1000,PSP_THREAD_ATTR_USER,0);if(th>=0)sceKernelStartThread(th,0,0);}
+          static int audio_thread(SceSize a,void*b){(void)a;(void)b;static short __attribute__((aligned(64))) samples[2048];int ch=sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL,1024,PSP_AUDIO_FORMAT_STEREO);if(ch<0)return 0;float phase=0,smoothed=850;unsigned noise=13;while(running){int active=engineon,ci=audioCar;int cylinders=ci==4?10:ci==1||ci==2||ci==5?8:4;float load=audioLoad,spd=audioSpeed;for(int i=0;i<1024;i++){smoothed+=(audioRPM-smoothed)*.001f;phase+=smoothed/60.f*(cylinders*.5f)/44100.f;if(phase>=1)phase-=1;float t=1-4*fabsf(phase-.5f),h=1-4*fabsf((phase<.5f?phase*2:phase*2-1)-.5f);noise=noise*1664525u+1013904223u;float n=((int)(noise>>16)-32768)/32768.f;short v=active?(short)(t*(850+load*1400)+h*350+n*fminf(spd*18,850)):0;samples[i*2]=samples[i*2+1]=v;}if(sceAudioOutputBlocking(ch,PSP_AUDIO_VOLUME_MAX/2,samples)<0)break;}sceAudioChRelease(ch);return 0;}
+          static int readat(uint32_t offset,void*p,size_t n){return fseek(mapfile,(long)offset,SEEK_SET)==0&&fread(p,1,n,mapfile)==n;}
+          static int openmap(const char *arg){char path[512];mapfile=asset_open("world.dat","rb");if(!mapfile&&arg&&strlen(arg)<sizeof(path)-12){strcpy(path,arg);char *s=strrchr(path,'/');if(s){strcpy(s+1,"world.dat");mapfile=fopen(path,"rb");}}if(!mapfile){mapfile=fopen("ms0:/PSP/GAME/LebanonUnlimited07/world.dat","rb");if(mapfile)strcpy(install_dir,"ms0:/PSP/GAME/LebanonUnlimited07/");}if(!mapfile){strcpy(err,"WORLD.DAT MISSING - COPY ENTIRE GAME FOLDER");return 0;}if(fread(&head,sizeof(head),1,mapfile)!=1||memcmp(head.magic,"LBU2",4)||head.nmap>30000||fread(idx,sizeof(idx),1,mapfile)!=1){strcpy(err,"INVALID MAP DATA");return 0;}overview=malloc(head.nmap*sizeof(Line));if(!overview||fread(overview,sizeof(Line),head.nmap,mapfile)!=head.nmap){strcpy(err,"COULD NOT READ MAP OVERVIEW");return 0;}for(int i=0;i<9;i++)tiles[i].id=-1;return 1;}
+          static void free_tile(Tile*t){free(t->roads);free(t->buildings);memset(t,0,sizeof(*t));t->id=-1;}
+          static int load_tile(Tile*t,int id){Index d=idx[id];t->id=id;if(d.nr>8000||d.nb>8000)return 0;if(d.nr){t->roads=malloc(d.nr*sizeof(Road));if(!t->roads||!readat(d.ro,t->roads,d.nr*sizeof(Road)))return 0;t->nr=d.nr;}if(d.nb){t->buildings=malloc(d.nb*sizeof(Building));if(!t->buildings||!readat(d.bo,t->buildings,d.nb*sizeof(Building)))return 0;t->nb=d.nb;}return 1;}
+          static int update_tiles(void){int cx=(int)clamp(x/TILE,0,49),cz=(int)clamp(z/TILE,0,49);if(cx==loadcx&&cz==loadcz)return 1;int want[9],n=0;for(int j=cz-1;j<=cz+1;j++)for(int i=cx-1;i<=cx+1;i++)if(i>=0&&j>=0&&i<GRID&&j<GRID)want[n++]=j*GRID+i;for(int k=0;k<9;k++){int keep=0;for(int i=0;i<n;i++)if(tiles[k].id==want[i])keep=1;if(!keep)free_tile(&tiles[k]);}for(int i=0;i<n;i++){int found=0;for(int k=0;k<9;k++)if(tiles[k].id==want[i])found=1;if(found)continue;for(int k=0;k<9;k++)if(tiles[k].id<0){if(!load_tile(&tiles[k],want[i])){free_tile(&tiles[k]);strcpy(err,"MAP TILE READ FAILED");return 0;}break;}}loadcx=cx;loadcz=cz;return 1;}
+          static float distroad(const Road*r,float px,float pz){float dx=r->ex-r->x,dz=r->ez-r->z;float t=clamp(((px-r->x)*dx+(pz-r->z)*dz)/(dx*dx+dz*dz+.00001f),0,1);return sq(px-r->x-dx*t)+sq(pz-r->z-dz*t);}
+          static void nearest(void){float best=1e20f;Road *rbest=0;for(int k=0;k<9;k++)for(unsigned i=0;i<tiles[k].nr;i++){Road*r=&tiles[k].roads[i];float d=distroad(r,x,z);if(d<best){best=d;rbest=r;}}roaddist=sqrtf(best);if(rbest){roadwidth=rbest->width;roadmph=rbest->mph;memcpy(roadname,rbest->name,48);roadname[47]=0;}else strcpy(roadname,"OFF ROAD");}
+          static int hitbuilding(float px,float pz){for(int k=0;k<9;k++)for(unsigned i=0;i<tiles[k].nb;i++){Building*b=&tiles[k].buildings[i];float dx=px-b->x,dz=pz-b->z,co=cosf(b->angle),si=sinf(b->angle);if(fabsf(dx*co-dz*si)<b->hx+.6f&&fabsf(dx*si+dz*co)<b->hz+.6f)return 1;}return 0;}
+          static void reset_drive(void){x=head.x;z=head.z;heading=head.heading;if(spawnmode){x=(float)((-86.29083+86.463962)/(.277924)*WORLD);z=(float)((36.297650-36.20806)/(.225302)*WORLD);loadcx=-1;loadcz=-1;if(update_tiles()){float best=1e20f;Road*rr=0;for(int k=0;k<9;k++)for(unsigned i=0;i<tiles[k].nr;i++){Road*r=&tiles[k].roads[i];float d=distroad(r,x,z);if(d<best){best=d;rr=r;}}if(rr){x=(rr->x+rr->ex)*.5f;z=(rr->z+rr->ez)*.5f;heading=atan2f(rr->ex-rr->x,rr->ez-rr->z);}}}traffic_reset();handling_reset();speed=0;gear=1;fuel=55;odo=0;damage=0;turn_signal=0;camera=0;loadcx=-1;loadcz=-1;mode=update_tiles()?1:4;nearest();}
+          static void drive(float dt,unsigned buttons,int analog){const Car*c=&cars[carid];int gas=!!(buttons&PSP_CTRL_CROSS),brake=!!(buttons&PSP_CTRL_SQUARE);float steer=clamp((analog-128)/110.f,-1,1);if(fabsf(steer)<.12f)steer=0;if(buttons&PSP_CTRL_LEFT)steer=-1;if(buttons&PSP_CTRL_RIGHT)steer=1;nearest();int off=roaddist>roadwidth*.55f+1;float traction=c->grip*(weather==1?.72f:1)*(off?.6f:1);float maxspeed=c->maxspeed*(off?.35f:1)*(1-damage*.004f);if(!manual){gear=speed<0?0:(int)clamp(1+fabsf(speed)/10,1,6);}float factor=manual?clamp(1.1f-fabsf(fabsf(speed)-(gear-1)*10-5)/35,.25f,1):1;float accel=0;if(gas&&(!consume||fuel>0))accel=c->accel*(1+.13f*tune)*factor*(1-clamp(fabsf(speed)/maxspeed,0,1));if(manual&&gear==0)accel=-accel;if(brake){if(speed>.1f)accel=-c->brake;else if(speed<-.1f&&manual)accel=c->brake;else if(!manual)accel=-2.3f;else accel=0;}if(buttons&PSP_CTRL_CIRCLE){accel=speed>0?-11:speed<0?11:0;traction*=.55f;}if(!gas&&!brake&&!(buttons&PSP_CTRL_CIRCLE))accel=-speed*.12f-(speed>0?.24f:speed<0?-.24f:0);float prev=speed;speed=clamp(speed+accel*dt,-9,maxspeed);if(((!gas&&!brake)||(buttons&PSP_CTRL_CIRCLE)||(brake&&prev>0))&&prev*speed<0)speed=0;float yaw=handling_yaw(c,dt,steer,traction,speed,accel);heading-=yaw*dt;if(heading>PI*2)heading-=PI*2;if(heading<-PI*2)heading+=PI*2;float nx=clamp(x+sinf(heading)*speed*dt,2,WORLD-2),nz=clamp(z+cosf(heading)*speed*dt,2,WORLD-2);if((hitbuilding(nx,nz)&&!hitbuilding(x,z))||(traffic_hit(nx,nz)&&!traffic_hit(x,z))){if(damageon)damage=(int)clamp(damage+fabsf(speed)*1.3f,0,100);speed=-speed*.12f;}else{x=nx;z=nz;}odo+=fabsf(speed)*dt/1609.344f;lifetime_miles+=fabsf(speed)*dt/1609.344f;if(consume)fuel=clamp(fuel-(.0003f+fabsf(speed)*.00013f+gas*.0015f)*dt,0,55);rpm=clamp(850+fabsf(speed)*430/(gear>0?gear:1)+gas*350,850,6800);audioRPM=rpm;audioSpeed=fabsf(speed);audioLoad=gas?1:.15f;audioCar=carid;if(!update_tiles())mode=4;traffic_step(dt);station_update(dt);}
+          static void gu_init(void){sceGuInit();sceGuStart(GU_DIRECT,list);sceGuDrawBuffer(GU_PSM_8888,(void*)0,512);sceGuDispBuffer(W,H,(void*)0x88000,512);sceGuDepthBuffer((void*)0x110000,512);sceGuOffset(2048-W/2,2048-H/2);sceGuViewport(2048,2048,W,H);sceGuDepthRange(65535,0);sceGuScissor(0,0,W,H);sceGuEnable(GU_SCISSOR_TEST);sceGuDepthFunc(GU_GEQUAL);sceGuEnable(GU_DEPTH_TEST);sceGuDisable(GU_CULL_FACE);sceGuDisable(GU_TEXTURE_2D);sceGuEnable(GU_CLIP_PLANES);sceGuShadeModel(GU_SMOOTH);sceGuFinish();sceGuSync(0,0);sceDisplayWaitVblankStart();sceGuDisplay(GU_TRUE);}
+          static Vertex v(float a,float b,float c,uint32_t col){return (Vertex){.u=32.f/512,.t=32.f/512,.color=col,.x=a,.y=b,.z=c};}
+          static void tri(Vertex a,Vertex b,Vertex c){if(nv+3>MAXV)return;worldv[nv++]=a;worldv[nv++]=b;worldv[nv++]=c;}
+          static void quad(Vertex a,Vertex b,Vertex c,Vertex d){tri(a,b,c);tri(a,c,d);}
+          static void material_quad(Vertex a,Vertex b,Vertex c,Vertex d,int mat){
+           float u=((mat%4)*128+2.5f)/512,t=((mat/4)*128+2.5f)/512,w=123.f/512;
+           a.u=u;a.t=t+w;b.u=u+w;b.t=t+w;c.u=u+w;c.t=t;d.u=u;d.t=t;quad(a,b,c,d);
           }
-          static void set_install_dir(const char *arg){
-           if(arg&&strlen(arg)<sizeof(install_dir)){strcpy(install_dir,arg);char *p=strrchr(install_dir,'/');if(p)p[1]=0;else install_dir[0]=0;}
+          static unsigned hash2(int a,int b){unsigned h=(unsigned)a*374761393u+(unsigned)b*668265263u;h=(h^(h>>13))*1274126177u;return h^(h>>16);}
+          static void init_atlas(void){FILE*f=asset_open("surfaces.rgba","rb");if(!f||fread(atlas,1,sizeof(atlas),f)!=sizeof(atlas)){for(unsigned i=0;i<512*512;i++)atlas[i]=C(255,255,255);}if(f)fclose(f);sceKernelDcacheWritebackRange(atlas,sizeof(atlas));}
+          static uint32_t shade(uint32_t col,float f){return C((int)clamp((col&255)*f,0,255),(int)clamp(((col>>8)&255)*f,0,255),(int)clamp(((col>>16)&255)*f,0,255));}
+          static uint32_t lit(uint32_t col){return night?shade(col,.38f):weather==1?shade(col,.75f):col;}
+          static Vertex wv(float px,float py,float pz,uint32_t col){return v(px-x,py+elevation(px,pz)-elevation(x,z),pz-z,lit(col));}
+          static void strip(float ax,float az,float bx,float bz,float width,float y,uint32_t col){
+           float dx=bx-ax,dz=bz-az,len=sqrtf(dx*dx+dz*dz);if(len<.01f)return;
+           float sx=dz/len*width*.5f,sz=-dx/len*width*.5f;
+           int n=realterrain&&sq((ax+bx)*.5f-x)+sq((az+bz)*.5f-z)<125*125?(int)ceilf(len/7):1;
+           for(int i=0;i<n;i++){float a=(float)i/n,b=(float)(i+1)/n;float X=ax+dx*a,Z=az+dz*a,U=ax+dx*b,V=az+dz*b;
+           material_quad(wv(X+sx,y,Z+sz,col),wv(X-sx,y,Z-sz,col),wv(U-sx,y,V-sz,col),wv(U+sx,y,V+sz,col),y<.12f?5:y<.15f?8:y<.18f?1:0);}
           }
-          static void terrain_load(void){
-           FILE*f=asset_open("terrain.dat","rb");if(!f)return;
-           char magic[4]; if(fread(magic,1,4,f)==4&&!memcmp(magic,"DEM1",4)){
-           heightfield=malloc(DEM_N*DEM_N*sizeof(uint16_t));
-           if(heightfield&&fread(heightfield,sizeof(uint16_t),DEM_N*DEM_N,f)==DEM_N*DEM_N)realterrain=1;
-           else{free(heightfield);heightfield=0;}}
-           fclose(f);
+          static void road_draw(Road*r,int detail){float d=distroad(r,x,z);if(d>430*430)return;if(!detail){float dx=r->ex-r->x,dz=r->ez-r->z,len=hypotf(dx,dz);if(len<.01f)return;float a=dx/len*.35f,b=dz/len*.35f;strip(r->x-a,r->z-b,r->ex+a,r->ez+b,r->width+1.0f,.10f,C(143,136,119));strip(r->x-a,r->z-b,r->ex+a,r->ez+b,r->width,.16f,C(91,94,98));if(d<90*90){float radius=r->width*.5f;for(int i=0;i<8;i++){float aa=i*PI*.25f,bb=(i+1)*PI*.25f;tri(wv(r->x,.16f,r->z,C(80,83,87)),wv(r->x+cosf(aa)*radius,.16f,r->z+sinf(aa)*radius,C(80,83,87)),wv(r->x+cosf(bb)*radius,.16f,r->z+sinf(bb)*radius,C(80,83,87)));}}return;}if(d<155*155&&r->width>=5.5f){float dx=r->ex-r->x,dz=r->ez-r->z,len=sqrtf(dx*dx+dz*dz);if(len<.25f)return;if(!(r->flags&3)&&r->width>=7){for(int side=-1;side<=1;side+=2){float ox=dz/len*.15f*side,oz=-dx/len*.15f*side;strip(r->x+ox,r->z+oz,r->ex+ox,r->ez+oz,.10f,.19f,C(233,193,60));}}else{for(float a=0;a<len;a+=9){float b=fminf(a+4,len);strip(r->x+dx*a/len,r->z+dz*a/len,r->x+dx*b/len,r->z+dz*b/len,.12f,.19f,(r->flags&3)?C(227,228,217):C(224,187,56));}}float sx=dz/len*(r->width*.5f-.18f),sz=-dx/len*(r->width*.5f-.18f);strip(r->x+sx,r->z+sz,r->ex+sx,r->ez+sz,.095f,.19f,C(215,215,207));strip(r->x-sx,r->z-sz,r->ex-sx,r->ez-sz,.095f,.19f,C(215,215,207));}}
+          static void box3(float cx,float cy,float cz,float hx,float hy,float hz,float ang,uint32_t col){Vertex a[8];float co=cosf(ang),si=sinf(ang);for(int i=0;i<8;i++){float xx=(i&1)?hx:-hx,zz=(i&2)?hz:-hz;a[i]=wv(cx+xx*co+zz*si,cy+((i&4)?hy:-hy),cz-xx*si+zz*co,col);}static const unsigned char faces[5][4]={{0,1,5,4},{1,3,7,5},{3,2,6,7},{2,0,4,6},{4,5,7,6}};float s[5]={.72f,.82f,.68f,.9f,1};for(int j=0;j<5;j++){Vertex q[4];for(int i=0;i<4;i++){q[i]=a[faces[j][i]];q[i].color=shade(q[i].color,s[j]);}quad(q[0],q[1],q[2],q[3]);}}
+          static void carbox(float lx,float ly,float lz,float hx,float hy,float hz,uint32_t c){ly+=.17f;float si=sinf(heading),co=cosf(heading);box3(x+lx*co+lz*si,ly,z-lx*si+lz*co,hx,hy,hz,heading,c);}
+          static void car_prism(float lo,float hi,float w0,float w1,float z0,float z1,float a0,float a1,uint32_t wall,uint32_t top){
+           float si=sinf(heading),co=cosf(heading);Vertex q[8];for(int i=0;i<8;i++){int upper=i&4;float lx=(i&1?1:-1)*(upper?w1:w0),lz=(i&2)?(upper?a1:z1):(upper?a0:z0);q[i]=wv(x+lx*co+lz*si,(upper?hi:lo)+.17f,z-lx*si+lz*co,wall);}static const unsigned char f[5][4]={{0,1,5,4},{1,3,7,5},{3,2,6,7},{2,0,4,6},{4,5,7,6}};for(int j=0;j<5;j++){Vertex a=q[f[j][0]],b=q[f[j][1]],c=q[f[j][2]],d=q[f[j][3]];uint32_t color=lit(j==4?top:wall);a.color=b.color=c.color=d.color=shade(color,j==4?1:j%2?.78f:.9f);material_quad(a,b,c,d,j==4?12:wall==C(53,81,102)?7:12);}}
+          static Vertex carpoint(float a,float b,float c,uint32_t col){float si=sinf(heading),co=cosf(heading);return v(a*co+c*si,b+.17f,-a*si+c*co,lit(col));}
+          static void wheel(float lx,float lz,float r){for(int i=0;i<12;i++){float a=i*PI/6+wheel_spin,b=(i+1)*PI/6+wheel_spin;float outer=lx+(lx<0?-.12f:.12f),inner=lx+(lx<0?.12f:-.12f);Vertex p=carpoint(outer,r+cosf(a)*r,lz+sinf(a)*r,C(26,28,29)),q=carpoint(outer,r+cosf(b)*r,lz+sinf(b)*r,C(35,36,37));quad(p,q,carpoint(inner,r+cosf(b)*r,lz+sinf(b)*r,C(24,25,26)),carpoint(inner,r+cosf(a)*r,lz+sinf(a)*r,C(24,25,26)));tri(carpoint(outer,r,lz,C(52,54,58)),p,q);tri(carpoint(outer+(lx<0?-.003f:.003f),r,lz,C(135,141,147)),carpoint(outer+(lx<0?-.003f:.003f),r+cosf(a)*r*.68f,lz+sinf(a)*r*.68f,(wheelstyle==1?C(80,84,88):wheelstyle==2?C(213,177,87):C(177,182,185))),carpoint(outer+(lx<0?-.003f:.003f),r+cosf(b)*r*.68f,lz+sinf(b)*r*.68f,C(100,105,109)));}}
+          #include "vehicles.h"
+          static void car_draw(void){
+           const Car*c=&cars[carid];uint32_t col=paintid<0?c->color:paint[paintid];float l=c->length*.5f,w=c->width*.5f,h=c->height;int pickup=carid==2,suv=carid==5,exotic=carid==4;
+           /* Layered bumper, shoulder, bonnet, cabin and distinct body style. */
+           body_shell(c,col);
+           float cab0=pickup?-.08f:suv?-.78f:exotic?-.66f:-.58f,cab1=pickup?.64f:suv?.65f:exotic?.12f:.51f;
+           car_prism(h*.61f,h*.98f,w*.82f,w*.66f,l*cab0,l*cab1,l*(cab0+.16f),l*(cab1-.24f),C(53,81,102),col);
+           if(pickup){carbox(0,h*.62f,-l*.59f,w*.72f,.035f,l*.29f,C(40,43,45));for(int a=-1;a<=1;a+=2)carbox(a*w*.84f,h*.64f,-l*.57f,.07f,.08f,l*.34f,col);}
+           if(exotic){carbox(0,h*.65f,-l*.79f,w*.68f,.05f,.12f,C(44,47,51));}
+           for(int a=-1;a<=1;a+=2){carbox(a*w*.96f,h*.57f,l*.31f,.075f,.055f,.13f,col);carbox(a*w*.93f,h*.38f,-l*.05f,.025f,.017f,l*.25f,C(40,43,43));carbox(a*w*.93f,h*.57f,-l*.10f,.027f,.025f,.12f,C(183,187,183));}
+           carbox(0,.32f,-l-.02f,w*.83f,.08f,.055f,C(42,43,45));carbox(0,.37f,l+.015f,w*.65f,.08f,.04f,C(31,34,36));
+           for(int a=-1;a<=1;a+=2)for(int b=-1;b<=1;b+=2)wheel(a*w*.91f,b*l*.64f,(pickup||suv)?.39f:.33f);
+           for(int a=-1;a<=1;a+=2){uint32_t rear=turn_signal==(a>0?1:2)&&((sceKernelGetSystemTimeLow()/350000)&1)?C(255,172,30):C(205,30,32);carbox(a*w*.68f,h*.43f,-l-.015f,w*.22f,.085f,.04f,rear);carbox(a*w*.68f,h*.45f,l+.015f,w*.22f,.075f,.04f,C(235,235,209));carbox(a*w*.63f,.27f,-l-.04f,.10f,.065f,.06f,C(112,115,116));}
+           carbox(0,.40f,-l-.03f,.22f,.08f,.035f,C(218,220,214));
+           if(camera==0)for(int i=0;i<12;i++){float a=i*PI/6,b=(i+1)*PI/6;tri(carpoint(0,.025f,0,C(49,53,44)),carpoint(cosf(a)*w*1.13f,.025f,sinf(a)*l*1.03f,C(57,64,49)),carpoint(cosf(b)*w*1.13f,.025f,sinf(b)*l*1.03f,C(57,64,49)));}
           }
-          static float elevation(float X,float Z){
-           if(!realterrain)return 0;
-           float u=clamp(X/WORLD*(DEM_N-1),0,DEM_N-1.001f),v=clamp(Z/WORLD*(DEM_N-1),0,DEM_N-1.001f);
-           int a=(int)u,b=(int)v;float s=u-a,t=v-b;const uint16_t *p=heightfield+b*DEM_N+a;
-           return .1f*((p[0]*(1-s)+p[1]*s)*(1-t)+(p[DEM_N]*(1-s)+p[DEM_N+1]*s)*t);
+          #include "detail_render.h"
+          #include "scenery.h"
+          #include "environment.h"
+          static void draw_traffic(void){float ox=x,oz=z,oh=heading;int old=carid,op=paintid,os=turn_signal,oc=camera;camera=1;turn_signal=0;
+           for(int i=0;i<TRAFFIC_MAX&&nv<MAXV-1600;i++)if(ai[i].active&&sq(ai[i].x-ox)+sq(ai[i].z-oz)<220*220){Traffic*a=&ai[i];carid=a->kind;paintid=(i+2)%6;const Car*c=&cars[carid];
+           if(sq(a->x-ox)+sq(a->z-oz)<70*70&&nv<10000){int first=nv;float oldspin=wheel_spin;wheel_spin=fmodf(simtime*a->vel/.34f,2*PI);x=a->x;z=a->z;heading=a->heading;car_draw();float dy=elevation(x,z)-elevation(ox,oz);for(int q=first;q<nv;q++){worldv[q].x+=x-ox;worldv[q].z+=z-oz;worldv[q].y+=dy;}x=ox;z=oz;heading=oh;wheel_spin=oldspin;continue;}
+           /* simplified distant traffic mesh */box3(a->x,.54f,a->z,c->width*.49f,.31f,c->length*.48f,a->heading,paint[paintid]);box3(a->x,c->height*.73f,a->z,c->width*.36f,c->height*.24f,c->length*.27f,a->heading,C(75,101,121));float si=sinf(a->heading),co=cosf(a->heading);for(int k=-1;k<=1;k+=2)for(int j=-1;j<=1;j+=2){float lx=k*c->width*.45f,lz=j*c->length*.32f;box3(a->x+lx*co+lz*si,.29f,a->z-lx*si+lz*co,.11f,.28f,.28f,a->heading,C(29,30,31));}}
+           x=ox;z=oz;heading=oh;carid=old;paintid=op;turn_signal=os;camera=oc;}
+          typedef struct {float x,z,h;} Tree;
+          static Tree scenery[289];static int treecount=0,treecx=-999,treecz=-999;
+          static void update_scenery(void){int cx=(int)floorf(x/24),cz=(int)floorf(z/24);if(cx==treecx&&cz==treecz)return;treecx=cx;treecz=cz;treecount=0;
+           for(int j=-9;j<=9;j++)for(int i=-9;i<=9;i++){int gx=cx+i,gz=cz+j;unsigned h=hash2(gx,gz);if(h%3==0||treecount>=289)continue;float X=gx*24+3+(h%17),Z=gz*24+3+((h>>8)%17);if(X<0||Z<0||X>WORLD||Z>WORLD||sq(X-x)+sq(Z-z)>220*220||hitbuilding(X,Z))continue;int clear=1;for(int k=0;k<9&&clear;k++)for(unsigned a=0;a<tiles[k].nr;a++){Road*r=&tiles[k].roads[a];if(fabsf(X-r->x)>40||fabsf(Z-r->z)>40)continue;if(distroad(r,X,Z)<sq(r->width*.5f+5)){clear=0;break;}}if(clear)scenery[treecount++]=(Tree){X,Z,4+(h%6)};}}
+          /* Render in distance bands. Near roads and building silhouettes get reserved
+           * budgets so dense blocks do not disappear behind cosmetic geometry. */
+          static void draw_world(void) {
+              nv=0; drawnb=nearbyb=0; detail_mesh_triangles=0;
+              if(camera==0) { if(use_detail_car) draw_player_mesh(); else car_draw(); }
+              ground_draw(); draw_traffic();
+              for(int ring=0;ring<2;ring++) for(int k=0;k<9;k++) for(unsigned i=0;i<tiles[k].nr;i++) {
+                  Road *r=&tiles[k].roads[i]; float d=distroad(r,x,z);
+                  if(nv<21500 && (ring==0?d<140*140:d>=140*140)) road_draw(r,0);
+              }
+              for(int ring=0;ring<3;ring++) for(int k=0;k<9;k++) for(unsigned i=0;i<tiles[k].nb;i++) {
+                  Building *b=&tiles[k].buildings[i]; float d=sq(b->x-x)+sq(b->z-z);
+                  if(ring==0 && d<420*420) nearbyb++;
+                  if(d<(ring==0?0:ring==1?110*110:220*220) || d>=(ring==0?110*110:ring==1?220*220:420*420) || nv>42000) continue;
+                  building_draw(b,d); drawnb++;
+              }
+              for(int k=0;k<9;k++) for(unsigned i=0;i<tiles[k].nr;i++) if(nv<51500) {
+                  road_draw(&tiles[k].roads[i],1); roadside(&tiles[k].roads[i]);
+              }
+              draw_signals(); draw_stations(); environment_draw();
+              update_scenery();
+              for(int i=0;i<treecount&&nv<MAXV-500;i++) {
+                  Tree*t=&scenery[i]; if(sq(t->x-x)+sq(t->z-z)<195*195) tree_draw(t->x,t->z,t->h);
+              }
           }
+          static void ht(Vertex a,Vertex b,Vertex c){if(nh+3>MAXV)return;hudv[nh++]=(HudVertex){a.color,a.x,a.y,a.z};hudv[nh++]=(HudVertex){b.color,b.x,b.y,b.z};hudv[nh++]=(HudVertex){c.color,c.x,c.y,c.z};}
+          static void rect(float a,float b,float c,float d,uint32_t col){Vertex p=v(a,b,0,col),q=v(a+c,b,0,col),r=v(a+c,b+d,0,col),s=v(a,b+d,0,col);ht(p,q,r);ht(p,r,s);}
+          static void text(int a,int b,int size,const char*s,uint32_t col){for(;*s;s++,a+=size*7){unsigned ch=(unsigned char)toupper((unsigned char)*s);if(ch<32||ch>95)ch=63;for(int row=0;row<8;row++)for(int bit=0;bit<8;bit++)if(font[ch-32][row]&(1<<bit))rect(a+(bit==7?6:bit)*size,b+row*size,size,size,col);}}
+          static void line2(float a,float b,float c,float d,float w,uint32_t col){float dx=c-a,dy=d-b,l=sqrtf(dx*dx+dy*dy);if(l<.01f)return;float sx=-dy/l*w*.5f,sy=dx/l*w*.5f;Vertex p=v(a+sx,b+sy,0,col),q=v(c+sx,d+sy,0,col),r=v(c-sx,d-sy,0,col),s=v(a-sx,b-sy,0,col);ht(p,q,r);ht(p,r,s);}
+          static uint32_t white=0xfff2f2f2,accent=0xffe3ca4d,dim=0xff9b9b9b;
+          #include "ui.h"
+          #include "navigation.h"
+          #include "showroom.h"
+          static void map_draw(void) { nav_map_draw(); }
+          static void frame(void){sceGuStart(GU_DIRECT,list);sceGuDepthMask(GU_FALSE);sceGuClearColor(mode==5?C(44,54,65):night?C(8,15,30):weather?C(132,150,158):C(133,185,224));sceGuClearDepth(0);sceGuClear(GU_COLOR_BUFFER_BIT|GU_DEPTH_BUFFER_BIT);if(mode==1||mode==2||mode==5){sceGuEnable(GU_DEPTH_TEST);sceGuDepthMask(GU_FALSE);sceGuEnable(GU_FOG);sceGuFog(weather?95.f:night?110.f:180.f,weather?290.f:night?330.f:560.f,night?C(8,15,30):weather?C(132,150,158):C(133,185,224));sceGuEnable(GU_TEXTURE_2D);sceGuTexMode(GU_PSM_8888,0,0,GU_FALSE);sceGuTexImage(0,512,512,512,atlas);sceGuTexFunc(GU_TFX_MODULATE,GU_TCC_RGB);sceGuTexFilter(GU_LINEAR,GU_LINEAR);sceGuTexWrap(GU_CLAMP,GU_CLAMP);sceGuTexScale(1,1);sceGuTexOffset(0,0);sceGumMatrixMode(GU_PROJECTION);sceGumLoadIdentity();sceGumPerspective(64,480.f/272.f,.35f,600);sceGumMatrixMode(GU_VIEW);sceGumLoadIdentity();float si=sinf(heading),co=cosf(heading);ScePspFVector3 eye={camera?si*1.7f:-si*camera_distance,(camera?1.45f:camera_height)+elevation(x+(camera?si*1.7f:-si*camera_distance),z+(camera?co*1.7f:-co*camera_distance))-elevation(x,z),camera?co*1.7f:-co*camera_distance},target={si*12,.9f+elevation(x+si*12,z+co*12)-elevation(x,z),co*12},up={0,1,0};if(mode==5){eye=(ScePspFVector3){sinf(showroom_orbit)*showroom_zoom,2.6f,cosf(showroom_orbit)*showroom_zoom};target=(ScePspFVector3){0,.85f,0};}sceGumLookAt(&eye,&target,&up);sceGumMatrixMode(GU_MODEL);sceGumLoadIdentity();if(mode==5)showroom_draw();else draw_world();if(nv){sceKernelDcacheWritebackRange(worldv,nv*sizeof(Vertex));sceGumDrawArray(GU_TRIANGLES,GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D,nv,0,worldv);}}
+           sceGuDisable(GU_FOG);sceGuDisable(GU_TEXTURE_2D);sceGuDisable(GU_DEPTH_TEST);sceGuDepthMask(GU_TRUE);nh=0;if(mode==0)menu_draw();else if(mode==5)showroom_hud();else if(mode==3)map_draw();else if(mode==4){rect(0,0,W,H,C(21,28,36));text(12,35,2,"MAP ERROR",white);text(12,85,1,err,accent);text(12,110,1,"COPY EBOOT.PBP AND WORLD.DAT TOGETHER",white);text(12,135,1,"PRESS HOME TO EXIT",dim);}else{hud();nav_hud();if(display_stats){char dbg[44];snprintf(dbg,sizeof(dbg),"V:%d  CAR:%u",nv,detail_mesh_triangles);text(160,92,1,dbg,white);}if(mode==2){rect(100,65,280,153,C(20,28,37));text(130,92,2,"PAUSED",white);text(120,121,1,"START - RESUME",white);text(120,140,1,"SQUARE - RESET DRIVE",white);text(120,159,1,"CIRCLE - MAIN MENU",white);text(120,178,1,"TRIANGLE - CAR DETAIL",white);text(120,197,1,"SELECT - DEBUG STATS",white);}}if(nh){sceKernelDcacheWritebackRange(hudv,nh*sizeof(HudVertex));sceGuDrawArray(GU_TRIANGLES,GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_2D,nh,0,hudv);}sceGuFinish();sceGuSync(0,0);sceDisplayWaitVblankStart();sceGuSwapBuffers();}
+          static void change(int d){switch(menu){case 0:carid=(carid+6+d)%6;paintid=-1;break;case 1:paintid=(paintid+1+7+d)%7-1;break;case 2:manual=!manual;break;case 3:night=!night;break;case 4:weather=!weather;break;case 5:consume=!consume;break;case 6:damageon=!damageon;break;case 7:traffic_density=(traffic_density+3+d)%3;break;case 8:wheelstyle=(wheelstyle+3+d)%3;break;case 9:tune=(tune+3+d)%3;break;}}
+          int main(int argc,char **argv){callbacks();set_install_dir(argc>0?argv[0]:0);sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);gu_init();if(!openmap(argc>0?argv[0]:0))mode=4;terrain_load();signals_load();stations_load();settings_load();init_atlas();int th=sceKernelCreateThread("Engine",audio_thread,0x18,0x4000,PSP_THREAD_ATTR_USER,0);if(th>=0)sceKernelStartThread(th,0,0);unsigned last=0,now=sceKernelGetSystemTimeLow();while(running){SceCtrlData p;memset(&p,0,sizeof(p));sceCtrlPeekBufferPositive(&p,1);unsigned edge=p.Buttons&~last;last=p.Buttons;unsigned t=sceKernelGetSystemTimeLow();float dt=clamp((t-now)/1000000.f,.001f,.10f);now=t;if(mode==0){if(edge&PSP_CTRL_TRIANGLE){showroom_orbit=2.5f;mode=5;}else {if(edge&PSP_CTRL_SELECT)spawnmode=!spawnmode;if(edge&PSP_CTRL_UP)menu=(menu+10)%11;if(edge&PSP_CTRL_DOWN)menu=(menu+1)%11;if(edge&PSP_CTRL_LEFT)change(-1);if(edge&PSP_CTRL_RIGHT)change(1);if((edge&PSP_CTRL_START)||((edge&PSP_CTRL_CROSS)&&menu==10)){settings_save();reset_drive();}else if(edge&PSP_CTRL_CROSS)change(1);}}else if(mode==1){if(edge&PSP_CTRL_START){settings_save();mode=2;}else if(edge&PSP_CTRL_SELECT){nav_open();mode=3;}else{if(edge&PSP_CTRL_TRIANGLE){if(!refuel())camera=!camera;}if(edge&PSP_CTRL_LTRIGGER)turn_signal=turn_signal==1?0:1;if(edge&PSP_CTRL_RTRIGGER)turn_signal=turn_signal==2?0:2;if(manual&&edge&PSP_CTRL_UP)gear=(int)clamp(gear+1,0,6);if(manual&&edge&PSP_CTRL_DOWN)gear=(int)clamp(gear-1,0,6);drive(dt,p.Buttons,p.Lx);}}else if(mode==2){if(edge&PSP_CTRL_START)mode=1;else if(edge&PSP_CTRL_SQUARE)reset_drive();else if(edge&PSP_CTRL_CIRCLE)mode=0;else if(edge&PSP_CTRL_TRIANGLE)use_detail_car=!use_detail_car;else if(edge&PSP_CTRL_SELECT)display_stats=!display_stats;}else if(mode==3){if(edge&(PSP_CTRL_SELECT|PSP_CTRL_CIRCLE))mode=1;else nav_update(p.Buttons,edge,p.Lx,p.Ly,dt);}else if(mode==5){if(edge&(PSP_CTRL_TRIANGLE|PSP_CTRL_CIRCLE)){settings_save();mode=0;}else showroom_update(p.Buttons,edge,p.Lx,dt);}brake_lamps=mode==1&&!!(p.Buttons&(PSP_CTRL_SQUARE|PSP_CTRL_CIRCLE));headlights=night;camera_distance+=(clamp(7.4f+fabsf(speed)*.035f,7.4f,9.4f)-camera_distance)*fminf(dt*3,1);engineon=mode==1;frame();}sceGuTerm();sceKernelExitGame();return 0;}
           LBU_SOURCE_EOF
-          cat > traffic.h <<'LBU_SOURCE_EOF'
-          /* Local offline traffic: follow connected OSM segments, no route search across the whole map. */
-          #define TRAFFIC_MAX 16
-          #define SIGNAL_MAX 4096
-          typedef struct {float x,z;} SignalPoint;
-          static SignalPoint signals[SIGNAL_MAX];static unsigned signal_count;
-          static int traffic_density=2;
-          typedef struct {Road r;float t,vel,heading,x,z;int active,kind,dir;} Traffic;
-          static Traffic ai[TRAFFIC_MAX];static unsigned rng_state=91357;static float simtime,traffic_clock;
-          static unsigned random_u(void){rng_state=rng_state*1664525u+1013904223u;return rng_state;}
-          static void signals_load(void){FILE*f=asset_open("signals.dat","rb");if(!f)return;unsigned n=0;if(fread(&n,4,1,f)==1&&n<=SIGNAL_MAX)signal_count=fread(signals,sizeof(SignalPoint),n,f);fclose(f);}
-          static int light_green(unsigned i,float hd){int phase=((int)(simtime+((i*7)%37)))%44;int northsouth=fabsf(cosf(hd))>=fabsf(sinf(hd));return northsouth?phase<20:phase>=22&&phase<42;}
-          static int red_ahead(float X,float Z,float hd,float limit){float si=sinf(hd),co=cosf(hd);for(unsigned i=0;i<signal_count;i++){float dx=signals[i].x-X,dz=signals[i].z-Z;float along=dx*si+dz*co,side=dx*co-dz*si;if(along>1&&along<limit&&fabsf(side)<7&&!light_green(i,hd))return 1;}return 0;}
-          static float segment_len(const Road*r){return hypotf(r->ex-r->x,r->ez-r->z);}
-          static void ai_position(Traffic*a){float dx=a->r.ex-a->r.x,dz=a->r.ez-a->r.z,len=segment_len(&a->r);if(len<.1f)return;float f=a->dir>0?a->t:1-a->t;a->heading=atan2f(dx*a->dir,dz*a->dir);float lane=a->r.width>=5?a->r.width*.23f:0;/* right of travel */a->x=a->r.x+dx*f-dz*a->dir/len*lane;a->z=a->r.z+dz*f+dx*a->dir/len*lane;}
-          static int ai_next(Traffic*a){float X=a->dir>0?a->r.ex:a->r.x,Z=a->dir>0?a->r.ez:a->r.z;Road *pick=0;int dir=1;float best=-1e9f;
-           for(int k=0;k<9;k++)for(unsigned i=0;i<tiles[k].nr;i++){Road*r=&tiles[k].roads[i];if(!memcmp(r,&a->r,sizeof(Road)))continue;for(int d=-1;d<=1;d+=2){if((r->flags&1)&&d<0)continue;if((r->flags&2)&&d>0)continue;float dx=(d>0?r->x:r->ex)-X,dz=(d>0?r->z:r->ez)-Z;if(dx*dx+dz*dz>.16f)continue;float h=atan2f((r->ex-r->x)*d,(r->ez-r->z)*d);float align=cosf(h-a->heading);float val=align*2+(random_u()%100)*.005f;if(val>best){best=val;pick=r;dir=d;}}}
-           if(!pick)return 0;
-           a->r=*pick;a->dir=dir;a->t=0;return 1;}
-          static int ai_spawn(Traffic*a){for(int attempt=0;attempt<80;attempt++){int k=random_u()%9;if(!tiles[k].nr)continue;Road*r=&tiles[k].roads[random_u()%tiles[k].nr];float d=sq((r->x+r->ex)*.5f-x)+sq((r->z+r->ez)*.5f-z);if(d<65*65||d>240*240||r->width<5)continue;*a=(Traffic){.r=*r,.t=.5f,.vel=r->mph*.32f,.kind=(int)(random_u()%6),.dir=(r->flags&1)?1:(r->flags&2)?-1:(random_u()&1)?1:-1,.active=1};ai_position(a);for(int j=0;j<TRAFFIC_MAX;j++)if(&ai[j]!=a&&ai[j].active&&sq(ai[j].x-a->x)+sq(ai[j].z-a->z)<14*14){a->active=0;break;}if(a->active)return 1;}return 0;}
-          static void traffic_reset(void){memset(ai,0,sizeof(ai));traffic_clock=0;}
-          static void traffic_step(float dt){simtime+=dt;traffic_clock+=dt;int limit=traffic_density==0?0:traffic_density==1?6:TRAFFIC_MAX;
-           for(int i=0;i<TRAFFIC_MAX;i++){Traffic*a=&ai[i];if(i>=limit){a->active=0;continue;}if(!a->active||sq(a->x-x)+sq(a->z-z)>320*320){a->active=0;if(traffic_clock>.35f)ai_spawn(a);continue;}
-           float target=clamp(a->r.mph*.447f,3,32);if(red_ahead(a->x,a->z,a->heading,8+a->vel*a->vel/9))target=0;
-           for(int j=-1;j<limit;j++){if(j==i||(j>=0&&!ai[j].active))continue;float dx=(j<0?x:ai[j].x)-a->x,dz=(j<0?z:ai[j].z)-a->z;float f=dx*sinf(a->heading)+dz*cosf(a->heading),s=dx*cosf(a->heading)-dz*sinf(a->heading);if(f>0&&f<5+a->vel*1.4f&&fabsf(s)<2.5f)target=fminf(target,fmaxf(0,(f-5)*.8f));}
-           a->vel+=clamp(target-a->vel,-5*dt,2.4f*dt);float remain=a->vel*dt;for(int q=0;q<4&&remain>0;q++){float len=segment_len(&a->r);if(len<.1f){a->active=0;break;}float left=(1-a->t)*len;if(remain<left){a->t+=remain/len;remain=0;}else{remain-=left;if(!ai_next(a)){a->active=0;break;}}}if(a->active)ai_position(a);
-           }if(traffic_clock>.35f)traffic_clock=0;
+          cat > handling.h <<'LBU_SOURCE_EOF'
+          /* Smoothed steering, friction-limited bicycle yaw, simple rolling resistance.
+           * Not a full tire or suspension solver. All units are metres, seconds, radians. */
+          static float steer_state, wheel_spin, body_roll, body_pitch;
+          static void handling_reset(void) { steer_state=wheel_spin=body_roll=body_pitch=0; }
+          static float handling_yaw(const Car *c,float dt,float steer,float traction,float velocity,float acceleration) {
+              float smoothing=1-expf(-dt*9.f);
+              steer_state+=(steer-steer_state)*smoothing;
+              float angle=steer_state*.52f/(1+fabsf(velocity)*.043f);
+              float requested=velocity*tanf(angle)/(c->length*.60f);
+              float grip_limit=9.81f*traction/fmaxf(fabsf(velocity),1.f);
+              float yaw=clamp(requested,-grip_limit,grip_limit);
+              float roll=clamp(yaw*velocity*.008f,-.10f,.10f);
+              body_roll+=(roll-body_roll)*smoothing;
+              body_pitch+=(clamp(-acceleration*.009f,-.09f,.09f)-body_pitch)*smoothing;
+              wheel_spin=fmodf(wheel_spin+velocity*dt/.34f,2*PI);
+              return yaw;
           }
-          static int traffic_hit(float X,float Z){for(int i=0;i<TRAFFIC_MAX;i++)if(ai[i].active&&sq(ai[i].x-X)+sq(ai[i].z-Z)<2.4f*2.4f)return 1;return 0;}
-          LBU_SOURCE_EOF
-          cat > save.h <<'LBU_SOURCE_EOF'
-          /* Small settings file; bad values are clamped, no saved executable state. */
-          static int wheelstyle=0,tune=0;static float lifetime_miles;
-          static void settings_load(void){FILE*f=asset_open("garage.txt","r");if(!f)return;int version=0,c,p,m,n,w,fu,d,tr,wh,tu,sp;float miles=0;if(fscanf(f,"%d %d %d %d %d %d %d %d %d %d %d %d %f",&version,&c,&p,&m,&n,&w,&fu,&d,&tr,&wh,&tu,&sp,&miles)==13&&version==5){carid=(int)clamp(c,0,5);paintid=(int)clamp(p,-1,5);manual=!!m;night=!!n;weather=!!w;consume=!!fu;damageon=!!d;traffic_density=(int)clamp(tr,0,2);wheelstyle=(int)clamp(wh,0,2);tune=(int)clamp(tu,0,2);spawnmode=!!sp;if(isfinite(miles)&&miles>=0)lifetime_miles=miles;}fclose(f);}
-          static void settings_save(void){FILE*f=asset_open("garage.txt","w");if(!f)return;fprintf(f,"5 %d %d %d %d %d %d %d %d %d %d %d %.4f\n",carid,paintid,manual,night,weather,consume,damageon,traffic_density,wheelstyle,tune,spawnmode,lifetime_miles);fclose(f);}
-          LBU_SOURCE_EOF
-          cat > scenery.h <<'LBU_SOURCE_EOF'
-          /* Higher detail mesh construction. All dimensions are in metres. */
-          static float base_override=0;static int use_base_override=0;
-          static Vertex bwv(float X,float Y,float Z,uint32_t color){Vertex a=wv(X,Y,Z,color);if(use_base_override)a.y+=base_override-elevation(X,Z);return a;}
-          static Vertex bpoint(const Building*b,float X,float Y,float Z,uint32_t c){float co=cosf(b->angle),si=sinf(b->angle);return bwv(b->x+X*co+Z*si,Y,b->z-X*si+Z*co,c);}
-          static void facade(const Building*b,int side,float a,float h0,float c,float h1,float offset,uint32_t col,int mat){
-           float A=b->hx,B=b->hz;Vertex q[4];float u[4]={a,c,c,a},v0[4]={h0,h0,h1,h1};for(int k=0;k<4;k++){float X=side==1?A+offset:side==3?-A-offset:u[k],Z=side==0?-B-offset:side==2?B+offset:u[k];q[k]=bpoint(b,X,v0[k],Z,col);}material_quad(q[0],q[1],q[2],q[3],mat);
-          }
-          static void building_draw(Building*b,float d){
-           float A=b->hx,B=b->hz,Hh=b->h;uint32_t wall=b->color;int type=b->kind;
-           use_base_override=1;base_override=elevation(b->x,b->z);
-           int house=type==0,shop=type==1,industrial=type==2,mat=house?6:industrial?9:3;
-           float ridge=house?fminf(3.2f,fminf(A,B)*.53f):0;
-           uint32_t roof=house?C(105,93,83):C(132,136,135);
-           for(int side=0;side<4;side++){float half=side%2?B:A;uint32_t c=shade(wall,side==0?.87f:side==1?.73f:side==2?.97f:.80f);
-           int spans=(int)clamp(ceilf(half*2/9),1,12);if(d>145*145)spans=1;
-           for(int j=0;j<spans;j++){float a=-half+2*half*j/spans,e=-half+2*half*(j+1)/spans;facade(b,side,a,-1.5f,e,Hh,0,c,mat);}
-           if(d>140*140||nv>39000)continue;
-           if(house||shop){facade(b,side,-half,0,half,.25f,.04f,C(159,153,139),8);facade(b,side,-half,Hh-.18f,half,Hh+.02f,.10f,C(226,222,209),0);}
-           int cols=(int)clamp(half/(shop?2:1.7f),1,12),floors=(int)clamp(Hh/3,1,6);
-           if(industrial){if(side==0){for(int j=0;j<cols;j++){float t=-half+(j+.5f)*2*half/cols;facade(b,side,t-1.0f,.15f,t+1.0f,fminf(Hh-.4f,3.1f),.06f,C(141,151,154),9);}}continue;}
-           for(int j=0;j<floors;j++)for(int i=0;i<cols;i++){float t=-half+(i+.5f)*2*half/cols,yy=(j+.54f)*Hh/floors;float ww=fminf(shop?1.3f:.75f,half/cols*.65f),hh=fminf(shop?1.1f:.65f,Hh/floors*.32f);
-           facade(b,side,t-ww-.09f,yy-hh-.09f,t+ww+.09f,yy+hh+.09f,.04f,C(219,217,202),0);
-           facade(b,side,t-ww,yy-hh,t+ww,yy+hh,.065f,night?C(239,203,114):C(133,165,189),shop?15:7);
-           }
-           if(side==0&&(house||shop)){facade(b,side,-.52f,0,.52f,fminf(2.3f,Hh-.1f),.09f,C(111,91,68),house?10:15);}
-           }
-           float over=house?.25f:.08f;Vertex a=bpoint(b,-A-over,Hh,-B-over,roof),c=bpoint(b,A+over,Hh,-B-over,roof),e=bpoint(b,A+over,Hh,B+over,roof),g=bpoint(b,-A-over,Hh,B+over,roof);
-           if(house){Vertex r0=bpoint(b,0,Hh+ridge,-B-over,roof),r1=bpoint(b,0,Hh+ridge,B+over,roof);material_quad(a,r0,r1,g,4);material_quad(r0,c,e,r1,4);tri(a,c,r0);tri(g,e,r1);}else{material_quad(a,c,e,g,industrial?9:4);if(d<100*100&&A>4&&B>4){box3(b->x,Hh+.45f,b->z,1.1f,.45f,.75f,b->angle,C(153,161,159));}}
-           use_base_override=0;
-          }
-          static void tree_draw(float X,float Z,float h){
-           unsigned k=hash2((int)X,(int)Z);box3(X,h*.27f,Z,.14f,h*.27f,.14f,0,C(111,83,56));
-           uint32_t c=k%3==0?C(62,105,45):k%3==1?C(77,125,51):C(56,103,63);int conifer=k%5==0;
-           for(int layer=0;layer<3;layer++){float base=h*(.35f+layer*.19f),r=h*(conifer?.29f-layer*.065f:.28f+(.08f*(layer==1)));int sides=8;
-           for(int i=0;i<sides;i++){float a=i*PI*2/sides,b=(i+1)*PI*2/sides;Vertex p=wv(X+cosf(a)*r,base,Z+sinf(a)*r,shade(c,.77f)),q=wv(X+cosf(b)*r,base,Z+sinf(b)*r,c),t=wv(X,base+h*.36f,Z,shade(c,1.15f));tri(p,q,t);}}
-          }
-          static void ground_draw(void){
-           /* Fine near terrain, coarser outer bands; same height sampler for roads and camera. */
-           float ox=floorf(x/32)*32,oz=floorf(z/32)*32;
-           for(int gz=-15;gz<15;gz++)for(int gx=-15;gx<15;gx++){float X=ox+gx*32,Z=oz+gz*32;unsigned h=hash2((int)(X/32),(int)(Z/32));uint32_t c=shade(C(124,153,91),.91f+(h%15)*.01f);int steps=(abs(gx)<4&&abs(gz)<4)?2:1;
-           for(int a=0;a<steps;a++)for(int b=0;b<steps;b++){float f=32.f/steps,xx=X+a*f,zz=Z+b*f;material_quad(wv(xx,0,zz,c),wv(xx+f,0,zz,c),wv(xx+f,0,zz+f,c),wv(xx,0,zz+f,c),2);}}
-          }
-          static void roadside(Road*r){
-           float d=distroad(r,x,z);if(d>110*110)return;float dx=r->ex-r->x,dz=r->ez-r->z,len=hypotf(dx,dz);if(len<3)return;
-           float nx=dz/len,nz=-dx/len;float mx=(r->x+r->ex)*.5f,mz=(r->z+r->ez)*.5f;
-           if(!(r->flags&4)&&r->width>=7){for(int side=-1;side<=1;side+=2){float w=r->width*.5f+1.0f;strip(r->x+nx*w*side,r->z+nz*w*side,r->ex+nx*w*side,r->ez+nz*w*side,1.1f,.13f,C(185,183,169));}}
-           unsigned h=hash2((int)r->x,(int)r->z);if(h%7==0){float px=mx+nx*(r->width*.5f+2.3f),pz=mz+nz*(r->width*.5f+2.3f);if(!hitbuilding(px,pz)){box3(px,3.4f,pz,.09f,3.4f,.09f,0,C(116,113,103));box3(px,6.7f,pz,.75f,.08f,.09f,0,C(133,133,126));}}
-           if(r->flags&4){for(int side=-1;side<=1;side+=2){float w=r->width*.5f+1.5f;strip(r->x+nx*w*side,r->z+nz*w*side,r->ex+nx*w*side,r->ez+nz*w*side,.15f,.7f,C(174,179,180));}}
-          }
-          static void draw_signals(void){for(unsigned i=0;i<signal_count;i++){float X=signals[i].x,Z=signals[i].z;if(sq(X-x)+sq(Z-z)>180*180)continue;/* pole offset is illustrative */X+=4;Z+=4;box3(X,2.5f,Z,.10f,2.5f,.10f,0,C(95,100,99));box3(X,4.8f,Z,1.9f,.09f,.09f,0,C(103,108,108));box3(X-1.5f,4.6f,Z,.18f,.55f,.18f,0,C(47,49,43));int green=light_green(i,0);box3(X-1.5f,4.89f,Z,.15f,.11f,.19f,0,green?C(80,38,29):C(255,48,36));box3(X-1.5f,4.6f,Z,.15f,.10f,.19f,0,C(145,119,33));box3(X-1.5f,4.31f,Z,.15f,.11f,.19f,0,green?C(46,255,105):C(25,74,37));}}
-          LBU_SOURCE_EOF
-          cat > vehicles.h <<'LBU_SOURCE_EOF'
-          /* Sculpted body shell: six distinct proportions; mesh strips with bevels and
-           * smooth color gradients. Cabin, bumpers, lamps and wheels are separate. */
-          static Vertex bodypt(float a,float b,float c,uint32_t col){return carpoint(a,b,c,col);}
-          static void body_shell(const Car*c,uint32_t color){
-           float l=c->length*.5f,w=c->width*.5f,h=c->height;int pickup=carid==2,suv=carid==5,exotic=carid==4;
-           const float stations[]={-1,-.94f,-.76f,-.48f,-.12f,.28f,.50f,.76f,.94f,1};
-           float broad[]={.78f,.91f,1,.99f,.94f,.96f,1,.98f,.89f,.74f};
-           float top[]={.50f,.56f,.59f,.61f,.61f,.60f,.58f,.55f,.49f,.45f};
-           if(pickup||suv){for(int i=0;i<10;i++){broad[i]=i==0||i==9?.91f:.99f;top[i]=pickup?.60f:.59f;}}
-           if(exotic){for(int i=0;i<10;i++){top[i]*=.91f;broad[i]*=i>4?.96f:1;}}
-           Vertex section[10][8];for(int i=0;i<10;i++){
-            float z0=l*stations[i],w0=w*broad[i],hh=h*top[i],lower=.19f;
-            /* Wheel arch rises near front/rear axle positions; separate dark tire wells. */
-            float arc=fabsf(fabsf(z0)-l*.64f);if(arc<.43f)lower=fmaxf(lower,.34f+sqrtf(fmaxf(0,.43f*.43f-arc*arc))*.55f);
-            float xs[8]={-.78f,-.99f,-1,-.78f,.78f,1,.99f,.78f};float ys[8]={lower,h*.36f,hh-.08f,hh,hh,hh-.08f,h*.36f,lower};
-            float brightness[8]={.57f,.75f,.96f,1.0f,.96f,.86f,.64f,.54f};
-            for(int j=0;j<8;j++)section[i][j]=bodypt(w0*xs[j],ys[j],z0,shade(color,brightness[j]));
-           }
-           for(int i=0;i<9;i++)for(int j=0;j<7;j++)material_quad(section[i][j],section[i+1][j],section[i+1][j+1],section[i][j+1],12);
-           for(int i=0;i<10;i+=9){Vertex center=bodypt(0,h*.38f,l*stations[i],shade(color,.8f));for(int j=0;j<7;j++)tri(center,section[i][j],section[i][j+1]);}
-          }
-          LBU_SOURCE_EOF
-          cat > ui.h <<'LBU_SOURCE_EOF'
-          /* Compact dashboard and garage. 480x272; geometry uses the corrected font. */
-          static void gauge(float X,float Y,float R,float value,float max,const char*label,uint32_t col){
-           for(int i=0;i<27;i++){float a=(135+i*10)*PI/180,b=(145+i*10)*PI/180;line2(X+cosf(a)*R,Y+sinf(a)*R,X+cosf(b)*R,Y+sinf(b)*R,3,C(43,55,66));if((i%3)==0)line2(X+cosf(a)*(R-7),Y+sinf(a)*(R-7),X+cosf(a)*(R-1),Y+sinf(a)*(R-1),2,white);}
-           float a=(135+270*clamp(value/max,0,1))*PI/180;line2(X,Y,X+cosf(a)*(R-7),Y+sinf(a)*(R-7),2,col);rect(X-2,Y-2,4,4,white);text(X-14,Y+12,1,label,dim);
-          }
-          static void hud(void){char buf[100];
-           rect(0,0,W,20,C(19,26,33));rect(0,19,W,1,C(62,125,152));snprintf(buf,sizeof(buf),"%s",roaddist>roadwidth*.6f+1?"OFF ROAD":roadname);buf[42]=0;text(8,6,1,buf,white);snprintf(buf,sizeof(buf),"LIMIT %.0f MPH",roadmph);text(377,6,1,buf,white);
-           /* instruments leave the majority of the road view clear */
-           rect(0,197,150,75,C(17,23,31));rect(0,197,150,2,C(66,120,147));gauge(36,232,27,fabsf(speed)*2.236936f,160,"MPH",accent);gauge(106,232,27,rpm,7500,"RPM",C(225,81,49));snprintf(buf,sizeof(buf),"%03.0f",fabsf(speed)*2.236936f);text(25,225,1,buf,white);snprintf(buf,sizeof(buf),"%c",gear==0?'R':'0'+gear);text(102,225,1,buf,white);
-           rect(151,244,329,28,C(17,23,31));snprintf(buf,sizeof(buf),"FUEL %02.0fL  DMG %d%%  TRIP %.1f MI",fuel,damage,odo);text(158,248,1,buf,white);rect(158,260,70,4,C(55,62,65));rect(158,260,70*fuel/55,4,fuel<8?C(226,70,48):C(78,171,132));snprintf(buf,sizeof(buf),"%s  B:%d/%d",realterrain?"3DEP":"FLAT",drawnb,nearbyb);text(240,259,1,buf,dim);
-           if(turn_signal&&((int)(simtime*3)&1))text(156,225,2,turn_signal==1?"< L":"R >",accent);
-           rect(375,25,100,91,C(20,27,31));rect(375,25,100,2,C(62,125,152));float scale=.23f;for(int k=0;k<9;k++)for(unsigned i=0;i<tiles[k].nr;i++){Road*r=&tiles[k].roads[i];float a=425+(r->x-x)*scale,b=71+(r->z-z)*scale,c=425+(r->ex-x)*scale,d=71+(r->ez-z)*scale;if(a>378&&a<472&&b>28&&b<113&&c>378&&c<472&&d>28&&d<113)line2(a,b,c,d,1,r->width>8?white:dim);}
-           for(int i=0;i<TRAFFIC_MAX;i++)if(ai[i].active){float a=425+(ai[i].x-x)*scale,b=71+(ai[i].z-z)*scale;if(a>380&&a<470&&b>30&&b<111)rect(a,b,2,2,C(225,145,60));}line2(425,71,425+8*sinf(heading),71+8*cosf(heading),3,accent);rect(423,69,4,4,accent);text(379,29,1,"N",white);
-           if(red_ahead(x,z,heading,30))text(160,27,1,"RED SIGNAL AHEAD",C(255,113,92));
-          }
-          static void menu_draw(void){
-           rect(0,0,W,H,C(14,21,29));rect(0,0,W,43,C(23,42,55));rect(0,42,W,2,C(75,144,164));text(14,8,2,"LEBANON UNLIMITED",white);text(16,29,1,"FREE DRIVE  /  WORLD EDITION 0.5.1",accent);
-           const char*rows[]={"VEHICLE","PAINT","TRANSMISSION","TIME","ROAD GRIP","FUEL","DAMAGE","TRAFFIC","WHEELS","ENGINE TUNE","START FREE DRIVE"};char vals[11][40];snprintf(vals[0],40,"%s",cars[carid].name);snprintf(vals[1],40,"%s",paintid<0?"FACTORY":paintname[paintid]);snprintf(vals[2],40,"%s",manual?"MANUAL":"AUTO");snprintf(vals[3],40,"%s",night?"NIGHT":"DAY");snprintf(vals[4],40,"%s",weather?"WET":"DRY");snprintf(vals[5],40,"%s",consume?"ON":"OFF");snprintf(vals[6],40,"%s",damageon?"ON":"OFF");snprintf(vals[7],40,"%s",traffic_density==0?"OFF":traffic_density==1?"LIGHT":"NORMAL");snprintf(vals[8],40,"%s",wheelstyle==0?"ALLOY":wheelstyle==1?"GRAPHITE":"GOLD");snprintf(vals[9],40,"%s",tune==0?"STOCK":tune==1?"SPORT":"TRACK");strcpy(vals[10],"PRESS X");
-           for(int i=0;i<11;i++){int y=50+i*17;if(i==menu){rect(8,y-3,464,16,C(36,67,82));rect(8,y-3,3,16,accent);}else if(i%2==0)rect(8,y-3,464,16,C(23,34,43));text(17,y,1,rows[i],i==menu?accent:white);text(205,y,1,vals[i],white);}
-           text(16,239,1,spawnmode?"SELECT: DOWNTOWN  /  START: DRIVE":"SELECT: BLAIR AREA  /  START: DRIVE",dim);snprintf(vals[0],40,"%s  %.1f MI",realterrain?"REAL ELEVATION":"FLAT TERRAIN",lifetime_miles);text(16,252,1,vals[0],dim);text(296,252,1,"OSM CONTRIBUTORS",dim);
-          }
-          LBU_SOURCE_EOF
-          cat > Makefile <<'LBU_SOURCE_EOF'
-          TARGET = lebanon_unlimited
-          OBJS = game.o
-          CFLAGS = -O2 -G0 -Wall -Wextra -std=gnu99
-          LIBS = -lpspgum -lpspgu -lpspge -lpspdisplay -lpspctrl -lpspaudio -lm
-          BUILD_PRX = 1
-          EXTRA_TARGETS = EBOOT.PBP
-          PSP_EBOOT_TITLE = Lebanon Unlimited 0.5.1
-          PSP_EBOOT_ICON = ICON0.PNG
-          PSPSDK := $(shell psp-config --pspsdk-path)
-          include $(PSPSDK)/lib/build.mak
           LBU_SOURCE_EOF
           cat > import_map.py <<'LBU_SOURCE_EOF'
           #!/usr/bin/env python3
@@ -410,31 +613,35 @@ jobs:
           
           def read_osm(path, roads_path, buildings_path):
               # Osmium emits nodes before ways; retain coordinates for this small extract.
-              nodes={}; roads=[]; buildings=[]; lights=[]; missing=0
+              nodes={}; roads=[]; buildings=[]; lights=[]; fuels=[]; missing=0
               events=ET.iterparse(path,events=('start','end'))
               _,root=next(events)
               for event,el in events:
                   if event!='end': continue
                   if el.tag=='node':
                       nodes[int(el.attrib['id'])]={'lat':float(el.attrib['lat']),'lon':float(el.attrib['lon'])}
+                      if any(t.attrib.get('k')=='amenity' and t.attrib.get('v')=='fuel' for t in el.findall('tag')):fuels.append(nodes[int(el.attrib['id'])])
                       if any(t.attrib.get('k')=='highway' and t.attrib.get('v')=='traffic_signals' for t in el.findall('tag')):lights.append(nodes[int(el.attrib['id'])])
                   elif el.tag=='way':
                       tags={t.attrib['k']:t.attrib['v'] for t in el.findall('tag')}
                       road=tags.get('highway') in KINDS
                       building='building' in tags and tags['building']!='no'
-                      if road or building:
+                      fuel=tags.get('amenity')=='fuel'
+                      if road or building or fuel:
                           geom=[nodes.get(int(n.attrib['ref'])) for n in el.findall('nd')]
                           if any(p is None for p in geom): missing+=1
                           elif len(geom)>=2:
                               way={'id':int(el.attrib['id']),'tags':tags,'geometry':geom}
                               if road: roads.append(way)
                               if building: buildings.append(way)
+                              if fuel: fuels.append({k:sum(p[k] for p in geom)/len(geom) for k in ('lat','lon')})
                   if el.tag in ('node','way','relation','bounds'): root.clear()
               print(f'Local extract: {len(nodes)} nodes, {len(roads)} road ways, {len(buildings)} building ways; {missing} incomplete ways',flush=True)
               if not roads: raise RuntimeError('Extract contains no drivable road ways')
               roads_path.write_text(json.dumps({'elements':roads}))
               buildings_path.write_text(json.dumps({'elements':buildings}))
               pathlib.Path('lights.json').write_text(json.dumps(lights))
+              pathlib.Path('fuel.json').write_text(json.dumps(fuels))
           
           def project(p): return ((p['lon']-W)/(E-W)*SIZE,(N-p['lat'])/(N-S)*SIZE)
           def clip(a,b):
@@ -526,6 +733,14 @@ jobs:
               lights=[(x,z) for x,z in lights if 0<=x<=SIZE and 0<=z<=SIZE][:4096]
               pathlib.Path('signals.dat').write_bytes(struct.pack('<I',len(lights))+b''.join(struct.pack('<2f',*p) for p in lights))
               print(f'{len(lights)} mapped traffic signal points')
+              fuelpath=pathlib.Path('fuel.json'); fuelpoints=[]
+              if fuelpath.exists():
+                  for p in json.loads(fuelpath.read_text()):
+                      x,z=project(p)
+                      if 0<=x<=SIZE and 0<=z<=SIZE and all(math.hypot(x-a,z-b)>25 for a,b in fuelpoints):fuelpoints.append((x,z))
+              fuelpoints=fuelpoints[:2048]
+              pathlib.Path('fuel.dat').write_bytes(struct.pack('<I',len(fuelpoints))+b''.join(struct.pack('<2f',*p) for p in fuelpoints))
+              print(f'{len(fuelpoints)} mapped fuel stations')
               print(f'{count} road segments; {bc} building boxes; spawn {spawn[3]}; {out.stat().st_size} bytes',flush=True)
           if __name__=='__main__':main()
           LBU_SOURCE_EOF
@@ -576,6 +791,526 @@ jobs:
           pathlib.Path('surfaces.rgba').write_bytes(buf)
           print(f'16 original material swatches; {len(buf):,} bytes')
           LBU_SOURCE_EOF
+          cat > make_vehicle_meshes.py <<'LBU_SOURCE_EOF'
+          #!/usr/bin/env python3
+          """Generate original, indexed, offline vehicle meshes in local metres.
+          
+          The mesh tables are compiled into the executable. Each line contains a real
+          vertex or triangle; they are geometry data, not hand-written engine logic.
+          """
+          from dataclasses import dataclass
+          from pathlib import Path
+          import math
+          
+          
+          @dataclass(frozen=True)
+          class Profile:
+              name: str
+              length: float
+              width: float
+              height: float
+              tire: float
+              # Relative z, half-width multiplier, belt height as fraction of height.
+              belt: tuple
+              # Relative z (front positive), roof height, cabin width multiplier.
+              cabin: tuple
+              pickup: bool = False
+          
+          
+          PROFILES = (
+              Profile('Metro', 4.3, 1.72, 1.45, .33,
+                      ((-1,.82,.43),(-.86,.96,.50),(-.55,1,.55),(-.2,.96,.56),(.35,.97,.54),(.65,1,.50),(.9,.91,.40),(1,.77,.36)),
+                      ((-.77,.52,.86),(-.55,.79,.78),(-.29,.98,.70),(.12,1,.70),(.32,.92,.71),(.61,.53,.86))),
+              Profile('Stallion', 4.7, 1.90, 1.37, .33,
+                      ((-1,.81,.44),(-.82,.98,.53),(-.56,1,.60),(-.15,.93,.60),(.36,.97,.56),(.66,1,.54),(.88,.92,.48),(1,.80,.39)),
+                      ((-.77,.57,.84),(-.48,.79,.72),(-.20,.99,.65),(.06,1,.65),(.21,.89,.68),(.45,.58,.84))),
+              Profile('Ridgeline', 5.5, 2.02, 1.94, .39,
+                      ((-1,.90,.51),(-.85,1,.58),(-.57,1,.60),(-.1,.97,.60),(.35,.99,.60),(.65,1,.59),(.9,.97,.55),(1,.86,.51)),
+                      ((-.11,.60,.90),(-.06,.95,.83),(.03,1,.81),(.31,1,.81),(.43,.94,.82),(.60,.60,.90)), True),
+              Profile('RS4', 4.5, 1.79, 1.42, .33,
+                      ((-1,.82,.48),(-.83,.98,.55),(-.57,1,.57),(-.15,.94,.59),(.36,.96,.57),(.65,1,.54),(.9,.92,.47),(1,.82,.39)),
+                      ((-.69,.55,.85),(-.49,.85,.76),(-.25,.99,.70),(.12,1,.70),(.29,.93,.72),(.57,.56,.85))),
+              Profile('Velocita', 4.35, 2.0, 1.16, .33,
+                      ((-1,.90,.44),(-.86,1,.53),(-.57,1,.60),(-.15,.93,.53),(.30,.89,.49),(.60,.97,.44),(.9,.91,.31),(1,.76,.25)),
+                      ((-.84,.57,.85),(-.61,.77,.67),(-.36,1,.57),(-.19,1,.56),(-.04,.91,.60),(.24,.50,.83))),
+              Profile('Monarch', 5.25, 2.0, 1.93, .39,
+                      ((-1,.88,.53),(-.85,.98,.59),(-.56,1,.60),(-.12,.97,.60),(.35,.98,.59),(.66,1,.58),(.9,.96,.52),(1,.84,.48)),
+                      ((-.89,.59,.91),(-.81,.93,.85),(-.67,1,.82),(.15,1,.82),(.37,.92,.84),(.62,.58,.90))),
+          )
+          
+          # Materials: body paint, blue-grey glass, black plastic, chrome, red lamp,
+          # white lamp, dark grille, yellow indicator. Colors resolved by game renderer.
+          PAINT, GLASS, TRIM, CHROME, REAR, FRONT, GRILLE, AMBER = range(8)
+          
+          
+          class Mesh:
+              def __init__(self):
+                  self.vertices = []
+                  self.faces = []
+          
+              def point(self, xyz, light=1.0):
+                  idx = len(self.vertices)
+                  self.vertices.append((*xyz, light))
+                  return idx
+          
+              def tri(self, a, b, c, material):
+                  self.faces.append((a, b, c, material))
+          
+              def quad(self, a, b, c, d, material):
+                  self.tri(a, b, c, material)
+                  self.tri(a, c, d, material)
+          
+              def panel(self, positions, material, light=1.0):
+                  ids = [self.point(p, light) for p in positions]
+                  self.quad(*ids, material)
+          
+              def block(self, center, half, material):
+                  cx, cy, cz = center
+                  a, b, c = half
+                  vs = [self.point((cx + sx*a, cy + sy*b, cz + sz*c),
+                                   .85 if sy < 0 else 1.0)
+                        for sx, sy, sz in ((-1,-1,-1),(1,-1,-1),(1,1,-1),(-1,1,-1),
+                                           (-1,-1,1),(1,-1,1),(1,1,1),(-1,1,1))]
+                  for f in ((0,1,2,3),(4,7,6,5),(0,3,7,4),(1,5,6,2),(3,2,6,7),(0,4,5,1)):
+                      self.quad(*(vs[i] for i in f), material)
+          
+          
+          def sample(keys, position):
+              for a, b in zip(keys, keys[1:]):
+                  if position <= b[0]:
+                      t = max(0., min(1., (position-a[0])/(b[0]-a[0])))
+                      # Linear between stations keeps deliberate styling creases.
+                      return tuple(a[i]+(b[i]-a[i])*t for i in range(1,len(a)))
+              return keys[-1][1:]
+          
+          
+          def body_mesh(m, p):
+              """Loft a body with rounded cross sections and wheel arch cut-outs."""
+              l, w, h = p.length*.5, p.width*.5, p.height
+              stations = sorted(set([-1+i/16 for i in range(33)] + [a[0] for a in p.belt]))
+              rings = []
+              # 16 cross-section points around an almost rectangular but bevelled profile.
+              for z in stations:
+                  broad, belt = sample(p.belt, z)
+                  ww, top = w*broad, h*belt
+                  axle_dist = abs(abs(z*l)-l*.64)
+                  arch = p.tire+.055
+                  cut = p.tire+math.sqrt(max(0,arch*arch-axle_dist*axle_dist)) if axle_dist<arch else .20
+                  # Cross section goes across roof/bonnet, down sides, then underside.
+                  xs = (-.76,-.91,-.99,-1,-.99,-.93,-.73,-.35,.35,.73,.93,.99,1,.99,.91,.76)
+                  ys = (.20,.32,.50,.69,.86,.96,1,1,1,1,.96,.86,.69,.50,.32,.20)
+                  row = []
+                  for j,(xx,yy) in enumerate(zip(xs,ys)):
+                      y = .18+(top-.18)*yy
+                      if abs(xx)>.70:
+                          y=max(y,min(top-.015,cut))
+                      brightness=.66+.34*yy
+                      row.append(m.point((ww*xx,y,z*l),brightness))
+                  rings.append(row)
+              for a,b in zip(rings,rings[1:]):
+                  for k in range(len(a)-1):
+                      m.quad(a[k],b[k],b[k+1],a[k+1],PAINT)
+              # Close front and rear around a recessed bumper face.
+              for row,z in ((rings[0],-l),(rings[-1],l)):
+                  c=m.point((0,h*.32,z),.80)
+                  for a,b in zip(row,row[1:]):
+                      m.tri(c,a,b,PAINT)
+          
+          
+          def cabin_mesh(m,p):
+              """Separate inset glass panels and roof, with pillars between side windows."""
+              l,w,h=p.length*.5,p.width*.5,p.height
+              zkeys=p.cabin
+              stations=sorted(set([zkeys[0][0]+(zkeys[-1][0]-zkeys[0][0])*i/14 for i in range(15)]+[z[0] for z in zkeys]))
+              rings=[]
+              for z in stations:
+                  roof, width=sample(zkeys,z)
+                  _,belt=sample(p.belt,z)
+                  base=h*belt-.025
+                  roof=max(base+.025,roof*h)
+                  ww=w*width
+                  coords=((-ww,base),(-ww*.95,base+(roof-base)*.20),(-ww*.83,roof-.035),(-ww*.60,roof),
+                          (ww*.60,roof),(ww*.83,roof-.035),(ww*.95,base+(roof-base)*.20),(ww,base))
+                  rings.append([m.point((xx,yy,z*l),.9 if j in (0,1,6,7) else 1.) for j,(xx,yy) in enumerate(coords)])
+              for j,(a,b) in enumerate(zip(rings,rings[1:])):
+                  center=(stations[j]+stations[j+1])*.5
+                  pillar=j in (0,len(rings)-2) or abs(center-(zkeys[0][0]+zkeys[-1][0])*.5)<.025
+                  for k in range(7):
+                      mat=GLASS if k in (1,5) and not pillar else PAINT
+                      if k in (2,3,4) and (center<zkeys[1][0] or center>zkeys[-2][0]):
+                          mat=GLASS
+                      m.quad(a[k],b[k],b[k+1],a[k+1],mat)
+              for row,z in ((rings[0],stations[0]),(rings[-1],stations[-1])):
+                  _,belt=sample(p.belt,z)
+                  c=m.point((0,h*belt,z*l),.85)
+                  for a,b in zip(row,row[1:]):m.tri(c,a,b,GLASS)
+          
+          
+          def details(m,p):
+              l,w,h=p.length*.5,p.width*.5,p.height
+              front_y=h*p.belt[-1][2]; back_y=h*p.belt[0][2]
+              for side in (-1,1):
+                  m.block((side*w*.64,front_y*.89,l+.006),(w*.21,.075,.020),FRONT)
+                  m.block((side*w*.65,back_y*.92,-l-.008),(w*.22,.080,.025),REAR)
+                  m.block((side*w*.85,back_y*.92,-l-.014),(w*.035,.052,.025),AMBER)
+                  m.block((side*w*.94,h*.64,l*.30),(.12,.065,.135),PAINT)
+                  m.block((side*w*1.04,h*.64,l*.29),(.012,.045,.095),GLASS)
+                  # Side sills and handles. These are original stylized forms.
+                  m.block((side*w*.97,h*.24,0),(.022,.038,l*.33),TRIM)
+                  for pos in (-.26,.14):
+                      m.block((side*w*.95,h*.57,pos*l),(.018,.018,.09),CHROME)
+                  m.block((side*w*.53,.28,-l-.02),(.075,.045,.07),CHROME)
+              m.block((0,front_y*.55,l+.012),(w*.68,.11,.022),GRILLE)
+              for j in range(5):
+                  m.block((0,front_y*.55-.07+j*.035,l+.035),(w*.62,.007,.008),CHROME)
+              m.block((0,.25,-l-.015),(w*.77,.06,.055),TRIM)
+              m.block((0,.38,-l-.046),(.20,.065,.009),CHROME)
+              if p.pickup:
+                  m.block((0,h*.55,-l*.54),(w*.75,.045,l*.34),TRIM)
+                  for side in (-1,1):
+                      m.block((side*w*.88,h*.64,-l*.54),(.09,.065,l*.34),PAINT)
+              if p.name=='RS4':
+                  m.block((0,h*.63,-l*.78),(w*.72,.04,.11),PAINT)
+                  for side in (-1,1):m.block((side*w*.48,h*.57,-l*.78),(.05,.12,.06),TRIM)
+              if p.name=='Velocita':
+                  for side in (-1,1):m.block((side*w*.95,h*.36,-l*.42),(.016,.085,.26),GRILLE)
+          
+          
+          def f(value):
+              if abs(value)<.0000005:value=0.
+              return f'{value:.5f}f'
+          
+          
+          def generate(path):
+              total_v=total_f=0
+              lines=['/* Generated by make_vehicle_meshes.py. Actual original vehicle geometry. */',
+                     '#ifndef LBU_VEHICLE_MESH_DATA_H','#define LBU_VEHICLE_MESH_DATA_H',
+                     'typedef struct { float x,y,z,light; } MeshPoint;',
+                     'typedef struct { uint16_t a,b,c; uint8_t material; } MeshFace;',
+                     'typedef struct { const MeshPoint *points; const MeshFace *faces; unsigned np,nf; } VehicleMesh;']
+              for i,p in enumerate(PROFILES):
+                  m=Mesh();body_mesh(m,p);cabin_mesh(m,p);details(m,p)
+                  assert len(m.vertices)<65536
+                  assert all(0<=j<len(m.vertices) for face in m.faces for j in face[:3])
+                  lines.append(f'static const MeshPoint mesh_{i}_points[] = {{')
+                  lines.extend('    {'+','.join(f(v) for v in p)+'},' for p in m.vertices)
+                  lines.append('};')
+                  lines.append(f'static const MeshFace mesh_{i}_faces[] = {{')
+                  lines.extend('    {'+','.join(str(v) for v in face)+'},' for face in m.faces)
+                  lines.append('};')
+                  total_v+=len(m.vertices);total_f+=len(m.faces)
+                  print(f'{p.name}: {len(m.vertices)} vertices, {len(m.faces)} triangles')
+              lines.append('static const VehicleMesh vehicle_meshes[] = {')
+              for i in range(len(PROFILES)):
+                  lines.append(f'    {{mesh_{i}_points,mesh_{i}_faces,sizeof(mesh_{i}_points)/sizeof(MeshPoint),sizeof(mesh_{i}_faces)/sizeof(MeshFace)}},')
+              lines.extend(['};','#endif'])
+              path.write_text('\n'.join(lines)+'\n')
+              print(f'Total: {total_v} vertices, {total_f} triangles; {len(lines)} generated source lines')
+          
+          
+          if __name__=='__main__':
+              generate(Path('vehicle_mesh_data.h'))
+          LBU_SOURCE_EOF
+          cat > navigation.h <<'LBU_SOURCE_EOF'
+          /* Offline map destination marker. No route graph or fake turn instructions. */
+          static int waypoint_active;
+          static float waypoint_x, waypoint_z;
+          static float cursor_x, cursor_z;
+          static float map_zoom = 1.f;
+          static int map_moved;
+          
+          static void nav_open(void) {
+              cursor_x = waypoint_active ? waypoint_x : x;
+              cursor_z = waypoint_active ? waypoint_z : z;
+              map_zoom = 1.f;
+              map_moved = 0;
+          }
+          
+          static void nav_update(unsigned buttons, unsigned edge, int ax, int ay, float dt) {
+              float dx = clamp((ax-128)/110.f, -1,1);
+              float dz = clamp((ay-128)/110.f, -1,1);
+              if (fabsf(dx)<.15f) dx=0;
+              if (fabsf(dz)<.15f) dz=0;
+              if (buttons&PSP_CTRL_LEFT) dx=-1;
+              if (buttons&PSP_CTRL_RIGHT) dx=1;
+              if (buttons&PSP_CTRL_UP) dz=-1;
+              if (buttons&PSP_CTRL_DOWN) dz=1;
+              float rate = 4800.f/map_zoom;
+              cursor_x=clamp(cursor_x+dx*rate*dt,0,WORLD);
+              cursor_z=clamp(cursor_z+dz*rate*dt,0,WORLD);
+              if (dx||dz) map_moved=1;
+              if (edge&PSP_CTRL_LTRIGGER) map_zoom=clamp(map_zoom*.5f,1,8);
+              if (edge&PSP_CTRL_RTRIGGER) map_zoom=clamp(map_zoom*2,1,8);
+              if (edge&PSP_CTRL_CROSS) {
+                  waypoint_x=cursor_x; waypoint_z=cursor_z; waypoint_active=1;
+              }
+              if (edge&PSP_CTRL_SQUARE) waypoint_active=0;
+          }
+          
+          static float nav_distance(void) {
+              return hypotf(waypoint_x-x,waypoint_z-z);
+          }
+          
+          /* Liang-Barsky clipping in screen space. Long roads remain visible at edges. */
+          static int clip_line(float *a,float *b,float *c,float *d,float loX,float loY,float hiX,float hiY) {
+              float dx=*c-*a,dy=*d-*b,t0=0,t1=1;
+              float p[4]={-dx,dx,-dy,dy};
+              float q[4]={*a-loX,hiX-*a,*b-loY,hiY-*b};
+              for(int i=0;i<4;i++) {
+                  if(fabsf(p[i])<.00001f) {if(q[i]<0)return 0;continue;}
+                  float t=q[i]/p[i];
+                  if(p[i]<0)t0=fmaxf(t0,t);else t1=fminf(t1,t);
+                  if(t0>t1)return 0;
+              }
+              *c=*a+dx*t1; *d=*b+dy*t1;
+              *a+=dx*t0; *b+=dy*t0;
+              return 1;
+          }
+          
+          static void nav_marker(float mx,float my,uint32_t col) {
+              line2(mx-5,my,mx+5,my,1.5f,col);
+              line2(mx,my-5,mx,my+5,1.5f,col);
+          }
+          
+          static void nav_map_draw(void) {
+              const float left=9,top=24,right=345,bottom=251;
+              float centerX=map_zoom==1 ? WORLD*.5f : cursor_x;
+              float centerZ=map_zoom==1 ? WORLD*.5f : cursor_z;
+              float scale=227.f/WORLD*map_zoom;
+              float originX=(left+right)*.5f-centerX*scale;
+              float originZ=(top+bottom)*.5f-centerZ*scale;
+              rect(0,0,W,H,C(15,24,29));
+              rect(left,top,right-left,bottom-top,C(43,65,50));
+              text(12,8,1,"LEBANON TN / WORLD MAP",white);
+              unsigned stride=map_zoom<=1&&head.nmap>8000?(head.nmap+7999)/8000:1;
+              for(unsigned i=0;i<head.nmap&&nh<MAXV-4500;i+=stride) {
+                  Line *r=&overview[i];
+                  float a=originX+r->x*scale,b=originZ+r->z*scale,c=originX+r->ex*scale,d=originZ+r->ez*scale;
+                  if(clip_line(&a,&b,&c,&d,left,top,right,bottom))line2(a,b,c,d,.8f,C(166,175,165));
+              }
+              for(unsigned i=0;i<station_count&&nh<MAXV-3500;i++) {
+                  float a=originX+stations[i].x*scale,b=originZ+stations[i].z*scale;
+                  if(a>left+2&&a<right-2&&b>top+2&&b<bottom-2)rect(a-1,b-1,3,3,C(88,220,145));
+              }
+              float a=originX+x*scale,b=originZ+z*scale;
+              if(a>left+5&&a<right-5&&b>top+5&&b<bottom-5) {
+                  rect(a-2,b-2,4,4,accent);
+                  line2(a,b,a+sinf(heading)*8,b+cosf(heading)*8,2,accent);
+              }
+              if(waypoint_active) {
+                  a=originX+waypoint_x*scale;b=originZ+waypoint_z*scale;
+                  if(a>left+5&&a<right-5&&b>top+5&&b<bottom-5)nav_marker(a,b,C(245,133,62));
+              }
+              a=originX+cursor_x*scale;b=originZ+cursor_z*scale;
+              if(a>left+5&&a<right-5&&b>top+5&&b<bottom-5)nav_marker(a,b,white);
+              rect(352,24,122,227,C(24,38,44));
+              text(360,33,1,"NORTH UP",dim);
+              text(360,50,1,"D-PAD: MOVE",white);
+              text(360,67,1,"L/R: ZOOM",white);
+              text(360,84,1,"X: SET POINT",white);
+              text(360,101,1,"SQ: CLEAR",white);
+              text(360,118,1,"SEL: RETURN",white);
+              char buf[24];snprintf(buf,sizeof(buf),"ZOOM %.0fX",map_zoom);text(360,143,1,buf,accent);
+              if(waypoint_active) {
+                  snprintf(buf,sizeof(buf),"%.1f MI",nav_distance()/1609.344f);
+                  text(360,166,1,buf,C(245,133,62));
+                  text(360,183,1,"DIRECT RANGE",dim);
+              } else text(360,166,1,"NO WAYPOINT",dim);
+              text(12,259,1,"OSM CONTRIBUTORS  /  1:1 WORLD",dim);
+          }
+          
+          static void nav_hud(void) {
+              if(!waypoint_active)return;
+              float dx=waypoint_x-x,dz=waypoint_z-z;
+              float dist=hypotf(dx,dz);
+              if(dist<15) {text(162,77,1,"DESTINATION NEAR",accent);return;}
+              float a=atan2f(dx,dz)-heading;
+              float cx=240,cy=40;
+              /* World x increases east; chase camera's screen right is world -x when southbound. */
+              float sx=-sinf(a),sy=-cosf(a);
+              line2(cx,cy,cx+sx*12,cy+sy*12,3,C(245,133,62));
+              line2(cx+sx*12,cy+sy*12,cx+sx*5+sy*4,cy+sy*5-sx*4,2,C(245,133,62));
+              line2(cx+sx*12,cy+sy*12,cx+sx*5-sy*4,cy+sy*5+sx*4,2,C(245,133,62));
+              char buf[28];snprintf(buf,sizeof(buf),"POINT %.1f MI",dist/1609.344f);
+              text(197,58,1,buf,C(245,133,62));
+          }
+          LBU_SOURCE_EOF
+          cat > save.h <<'LBU_SOURCE_EOF'
+          /* Small settings file; bad values are clamped, no saved executable state. */
+          static int wheelstyle=0,tune=0;static float lifetime_miles;
+          static void settings_load(void){FILE*f=asset_open("garage.txt","r");if(!f)return;int version=0,c,p,m,n,w,fu,d,tr,wh,tu,sp;float miles=0;if(fscanf(f,"%d %d %d %d %d %d %d %d %d %d %d %d %f",&version,&c,&p,&m,&n,&w,&fu,&d,&tr,&wh,&tu,&sp,&miles)==13&&version==5){carid=(int)clamp(c,0,5);paintid=(int)clamp(p,-1,5);manual=!!m;night=!!n;weather=!!w;consume=!!fu;damageon=!!d;traffic_density=(int)clamp(tr,0,2);wheelstyle=(int)clamp(wh,0,2);tune=(int)clamp(tu,0,2);spawnmode=!!sp;if(isfinite(miles)&&miles>=0)lifetime_miles=miles;}fclose(f);}
+          static void settings_save(void){FILE*f=asset_open("garage.txt","w");if(!f)return;fprintf(f,"5 %d %d %d %d %d %d %d %d %d %d %d %.4f\n",carid,paintid,manual,night,weather,consume,damageon,traffic_density,wheelstyle,tune,spawnmode,lifetime_miles);fclose(f);}
+          LBU_SOURCE_EOF
+          cat > scenery.h <<'LBU_SOURCE_EOF'
+          /* Higher detail mesh construction. All dimensions are in metres. */
+          static float base_override=0;static int use_base_override=0;
+          static Vertex bwv(float X,float Y,float Z,uint32_t color){Vertex a=wv(X,Y,Z,color);if(use_base_override)a.y+=base_override-elevation(X,Z);return a;}
+          static Vertex bpoint(const Building*b,float X,float Y,float Z,uint32_t c){float co=cosf(b->angle),si=sinf(b->angle);return bwv(b->x+X*co+Z*si,Y,b->z-X*si+Z*co,c);}
+          static void facade(const Building*b,int side,float a,float h0,float c,float h1,float offset,uint32_t col,int mat){
+           float A=b->hx,B=b->hz;Vertex q[4];float u[4]={a,c,c,a},v0[4]={h0,h0,h1,h1};for(int k=0;k<4;k++){float X=side==1?A+offset:side==3?-A-offset:u[k],Z=side==0?-B-offset:side==2?B+offset:u[k];q[k]=bpoint(b,X,v0[k],Z,col);}material_quad(q[0],q[1],q[2],q[3],mat);
+          }
+          static void building_draw(Building*b,float d){
+           float A=b->hx,B=b->hz,Hh=b->h;uint32_t wall=b->color;int type=b->kind;
+           use_base_override=1;base_override=elevation(b->x,b->z);
+           int house=type==0,shop=type==1,industrial=type==2,mat=house?6:industrial?9:3;
+           float ridge=house?fminf(3.2f,fminf(A,B)*.53f):0;
+           uint32_t roof=house?C(105,93,83):C(132,136,135);
+           for(int side=0;side<4;side++){float half=side%2?B:A;uint32_t c=shade(wall,side==0?.87f:side==1?.73f:side==2?.97f:.80f);
+           int spans=(int)clamp(ceilf(half*2/9),1,12);if(d>145*145)spans=1;
+           for(int j=0;j<spans;j++){float a=-half+2*half*j/spans,e=-half+2*half*(j+1)/spans;facade(b,side,a,-1.5f,e,Hh,0,c,mat);}
+           if(d>140*140||nv>39000)continue;
+           if(house||shop){facade(b,side,-half,0,half,.25f,.04f,C(159,153,139),8);facade(b,side,-half,Hh-.18f,half,Hh+.02f,.10f,C(226,222,209),0);}
+           int cols=(int)clamp(half/(shop?2:1.7f),1,12),floors=(int)clamp(Hh/3,1,6);
+           if(industrial){if(side==0){for(int j=0;j<cols;j++){float t=-half+(j+.5f)*2*half/cols;facade(b,side,t-1.0f,.15f,t+1.0f,fminf(Hh-.4f,3.1f),.06f,C(141,151,154),9);}}continue;}
+           for(int j=0;j<floors;j++)for(int i=0;i<cols;i++){float t=-half+(i+.5f)*2*half/cols,yy=(j+.54f)*Hh/floors;float ww=fminf(shop?1.3f:.75f,half/cols*.65f),hh=fminf(shop?1.1f:.65f,Hh/floors*.32f);
+           facade(b,side,t-ww-.09f,yy-hh-.09f,t+ww+.09f,yy+hh+.09f,.04f,C(219,217,202),0);
+           facade(b,side,t-ww,yy-hh,t+ww,yy+hh,.065f,night?C(239,203,114):C(133,165,189),shop?15:7);
+           }
+           if(side==0&&(house||shop)){facade(b,side,-.52f,0,.52f,fminf(2.3f,Hh-.1f),.09f,C(111,91,68),house?10:15);}
+           }
+           float over=house?.25f:.08f;Vertex a=bpoint(b,-A-over,Hh,-B-over,roof),c=bpoint(b,A+over,Hh,-B-over,roof),e=bpoint(b,A+over,Hh,B+over,roof),g=bpoint(b,-A-over,Hh,B+over,roof);
+           if(house){Vertex r0=bpoint(b,0,Hh+ridge,-B-over,roof),r1=bpoint(b,0,Hh+ridge,B+over,roof);material_quad(a,r0,r1,g,4);material_quad(r0,c,e,r1,4);tri(a,c,r0);tri(g,e,r1);}else{material_quad(a,c,e,g,industrial?9:4);if(d<100*100&&A>4&&B>4){box3(b->x,Hh+.45f,b->z,1.1f,.45f,.75f,b->angle,C(153,161,159));}}
+           use_base_override=0;
+          }
+          static void tree_draw(float X,float Z,float h){
+           unsigned k=hash2((int)X,(int)Z);box3(X,h*.27f,Z,.14f,h*.27f,.14f,0,C(111,83,56));
+           uint32_t c=k%3==0?C(62,105,45):k%3==1?C(77,125,51):C(56,103,63);int conifer=k%5==0;
+           for(int layer=0;layer<3;layer++){float base=h*(.35f+layer*.19f),r=h*(conifer?.29f-layer*.065f:.28f+(.08f*(layer==1)));int sides=8;
+           for(int i=0;i<sides;i++){float a=i*PI*2/sides,b=(i+1)*PI*2/sides;Vertex p=wv(X+cosf(a)*r,base,Z+sinf(a)*r,shade(c,.77f)),q=wv(X+cosf(b)*r,base,Z+sinf(b)*r,c),t=wv(X,base+h*.36f,Z,shade(c,1.15f));tri(p,q,t);}}
+          }
+          static void ground_draw(void){
+           /* Fine near terrain, coarser outer bands; same height sampler for roads and camera. */
+           float ox=floorf(x/32)*32,oz=floorf(z/32)*32;
+           for(int gz=-15;gz<15;gz++)for(int gx=-15;gx<15;gx++){float X=ox+gx*32,Z=oz+gz*32;unsigned h=hash2((int)(X/32),(int)(Z/32));uint32_t c=shade(C(124,153,91),.91f+(h%15)*.01f);int steps=(abs(gx)<4&&abs(gz)<4)?2:1;
+           for(int a=0;a<steps;a++)for(int b=0;b<steps;b++){float f=32.f/steps,xx=X+a*f,zz=Z+b*f;material_quad(wv(xx,0,zz,c),wv(xx+f,0,zz,c),wv(xx+f,0,zz+f,c),wv(xx,0,zz+f,c),2);}}
+          }
+          static void roadside(Road*r){
+           float d=distroad(r,x,z);if(d>110*110)return;float dx=r->ex-r->x,dz=r->ez-r->z,len=hypotf(dx,dz);if(len<3)return;
+           float nx=dz/len,nz=-dx/len;float mx=(r->x+r->ex)*.5f,mz=(r->z+r->ez)*.5f;
+           if(!(r->flags&4)&&r->width>=7){for(int side=-1;side<=1;side+=2){float w=r->width*.5f+1.0f;strip(r->x+nx*w*side,r->z+nz*w*side,r->ex+nx*w*side,r->ez+nz*w*side,1.1f,.13f,C(185,183,169));}}
+           unsigned h=hash2((int)r->x,(int)r->z);if(h%7==0){float px=mx+nx*(r->width*.5f+2.3f),pz=mz+nz*(r->width*.5f+2.3f);if(!hitbuilding(px,pz)){box3(px,3.4f,pz,.09f,3.4f,.09f,0,C(116,113,103));box3(px,6.7f,pz,.75f,.08f,.09f,0,C(133,133,126));}}
+           if(r->flags&4){for(int side=-1;side<=1;side+=2){float w=r->width*.5f+1.5f;strip(r->x+nx*w*side,r->z+nz*w*side,r->ex+nx*w*side,r->ez+nz*w*side,.15f,.7f,C(174,179,180));}}
+          }
+          static void draw_signals(void){for(unsigned i=0;i<signal_count;i++){float X=signals[i].x,Z=signals[i].z;if(sq(X-x)+sq(Z-z)>180*180)continue;/* pole offset is illustrative */X+=4;Z+=4;box3(X,2.5f,Z,.10f,2.5f,.10f,0,C(95,100,99));box3(X,4.8f,Z,1.9f,.09f,.09f,0,C(103,108,108));box3(X-1.5f,4.6f,Z,.18f,.55f,.18f,0,C(47,49,43));int green=light_green(i,0);box3(X-1.5f,4.89f,Z,.15f,.11f,.19f,0,green?C(80,38,29):C(255,48,36));box3(X-1.5f,4.6f,Z,.15f,.10f,.19f,0,C(145,119,33));box3(X-1.5f,4.31f,Z,.15f,.11f,.19f,0,green?C(46,255,105):C(25,74,37));}}
+          
+          static void draw_stations(void) {
+              for(unsigned i=0;i<station_count&&nv<53500;i++) {
+                  float X=stations[i].x,Z=stations[i].z;
+                  if(sq(X-x)+sq(Z-z)>180*180) continue;
+                  /* Small green service sign marks the actual mapped station. */
+                  box3(X,1.8f,Z,.08f,1.8f,.08f,0,C(175,180,175));
+                  box3(X,3.3f,Z,.65f,.48f,.09f,0,C(45,144,87));
+                  box3(X,3.35f,Z,.26f,.30f,.10f,0,C(235,238,223));
+              }
+          }
+          LBU_SOURCE_EOF
+          cat > services.h <<'LBU_SOURCE_EOF'
+          /* Fuel service at mapped OSM stations; free in Free Drive mode. */
+          #define FUEL_MAX 2048
+          static SignalPoint stations[FUEL_MAX];
+          static unsigned station_count;
+          static float station_distance=1e9f, service_notice;
+          static int station_nearest=-1;
+          static void stations_load(void) {
+              FILE *f=asset_open("fuel.dat","rb");
+              station_count=0;
+              if (!f) return;
+              uint32_t n=0;
+              if (fread(&n,4,1,f)==1 && n<=FUEL_MAX)
+                  station_count=fread(stations,sizeof(SignalPoint),n,f);
+              fclose(f);
+          }
+          static void station_update(float dt) {
+              station_distance=1e9f; station_nearest=-1;
+              for (unsigned i=0;i<station_count;i++) {
+                  float d=sq(x-stations[i].x)+sq(z-stations[i].z);
+                  if (d<station_distance) { station_distance=d; station_nearest=(int)i; }
+              }
+              station_distance=sqrtf(station_distance);
+              service_notice=fmaxf(0,service_notice-dt);
+          }
+          static int refuel(void) {
+              if (station_nearest<0 || station_distance>35 || fabsf(speed)>.5f) return 0;
+              fuel=55; service_notice=3; return 1;
+          }
+          LBU_SOURCE_EOF
+          cat > showroom.h <<'LBU_SOURCE_EOF'
+          /* Dedicated offline garage preview. No map loading or AI in this mode. */
+          static float showroom_orbit=2.5f;
+          static float showroom_zoom=6.5f;
+          
+          static void showroom_update(unsigned buttons,unsigned edge,int analog,float dt) {
+              float axis=clamp((analog-128)/110.f,-1,1);
+              if(fabsf(axis)<.13f)axis=0;
+              showroom_orbit+=axis*dt*1.7f;
+              if(showroom_orbit>2*PI)showroom_orbit-=2*PI;
+              if(showroom_orbit<0)showroom_orbit+=2*PI;
+              if(buttons&PSP_CTRL_LTRIGGER)showroom_zoom=fmaxf(4.6f,showroom_zoom-dt*3);
+              if(buttons&PSP_CTRL_RTRIGGER)showroom_zoom=fminf(10.f,showroom_zoom+dt*3);
+              if(edge&PSP_CTRL_LEFT){carid=(carid+5)%6;paintid=-1;}
+              if(edge&PSP_CTRL_RIGHT){carid=(carid+1)%6;paintid=-1;}
+              if(edge&(PSP_CTRL_UP|PSP_CTRL_CROSS))paintid=(paintid+2)%7-1;
+              if(edge&PSP_CTRL_DOWN)paintid=(paintid+7)%7-1;
+          }
+          
+          static void showroom_draw(void) {
+              nv=0;
+              detail_mesh_triangles=0;
+              float hd=heading,roll=body_roll,pitch=body_pitch,steer=steer_state,spin=wheel_spin;
+              int oldnight=night,oldweather=weather;
+              heading=0;night=0;weather=0;body_roll=body_pitch=steer_state=wheel_spin=0;
+              uint32_t col=C(102,109,116);
+              material_quad(v(-10,-.10f,-10,col),v(10,-.10f,-10,col),v(10,-.10f,10,col),v(-10,-.10f,10,col),8);
+              for(int i=-8;i<=8;i++) {
+                  float a=(float)i;
+                  uint32_t c=C(79,85,90);
+                  quad(v(a-.012f,-.09f,-8,c),v(a+.012f,-.09f,-8,c),v(a+.012f,-.09f,8,c),v(a-.012f,-.09f,8,c));
+                  quad(v(-8,-.09f,a-.012f,c),v(8,-.09f,a-.012f,c),v(8,-.09f,a+.012f,c),v(-8,-.09f,a+.012f,c));
+              }
+              if(use_detail_car)draw_player_mesh();else car_draw();
+              heading=hd;night=oldnight;weather=oldweather;body_roll=roll;body_pitch=pitch;steer_state=steer;wheel_spin=spin;
+          }
+          
+          static void showroom_hud(void) {
+              char b[52];
+              rect(0,0,W,31,C(20,30,39));
+              text(10,5,1,"GARAGE / VEHICLE PREVIEW",accent);
+              text(10,17,1,cars[carid].name,white);
+              rect(0,218,W,54,C(19,28,37));
+              snprintf(b,sizeof(b),"PAINT %s  /  %.0f MPH TOP SPEED",paintid<0?"FACTORY":paintname[paintid],cars[carid].maxspeed*2.236936f);
+              text(10,223,1,b,white);
+              text(10,237,1,"LEFT/RIGHT: CAR   X: PAINT   ANALOG: ORBIT",dim);
+              text(10,251,1,"L/R: ZOOM   TRIANGLE OR CIRCLE: RETURN",dim);
+          }
+          LBU_SOURCE_EOF
+          cat > terrain.h <<'LBU_SOURCE_EOF'
+          /* The height field is sampled in world coordinates; data is USGS 3DEP when present. */
+          #define DEM_N 1024
+          static uint16_t *heightfield;
+          static int realterrain;
+          static char install_dir[512]="";
+          static FILE *asset_open(const char *name,const char *mode){
+           char path[768]; snprintf(path,sizeof(path),"%s%s",install_dir,name);
+           FILE *f=fopen(path,mode); if(!f&&install_dir[0])f=fopen(name,mode);return f;
+          }
+          static void set_install_dir(const char *arg){
+           if(arg&&strlen(arg)<sizeof(install_dir)){strcpy(install_dir,arg);char *p=strrchr(install_dir,'/');if(p)p[1]=0;else install_dir[0]=0;}
+          }
+          static void terrain_load(void){
+           FILE*f=asset_open("terrain.dat","rb");if(!f)return;
+           char magic[4]; if(fread(magic,1,4,f)==4&&!memcmp(magic,"DEM1",4)){
+           heightfield=malloc(DEM_N*DEM_N*sizeof(uint16_t));
+           if(heightfield&&fread(heightfield,sizeof(uint16_t),DEM_N*DEM_N,f)==DEM_N*DEM_N)realterrain=1;
+           else{free(heightfield);heightfield=0;}}
+           fclose(f);
+          }
+          static float elevation(float X,float Z){
+           if(!realterrain)return 0;
+           float u=clamp(X/WORLD*(DEM_N-1),0,DEM_N-1.001f),v=clamp(Z/WORLD*(DEM_N-1),0,DEM_N-1.001f);
+           int a=(int)u,b=(int)v;float s=u-a,t=v-b;const uint16_t *p=heightfield+b*DEM_N+a;
+           return .1f*((p[0]*(1-s)+p[1]*s)*(1-t)+(p[DEM_N]*(1-s)+p[DEM_N+1]*s)*t);
+          }
+          LBU_SOURCE_EOF
           cat > terrain_import.py <<'LBU_SOURCE_EOF'
           #!/usr/bin/env python3
           """Convert north-up USGS 3DEP float GeoTIFF into a decimeter heightfield."""
@@ -589,95 +1324,92 @@ jobs:
           pathlib.Path('terrain.dat').write_bytes(b'DEM1'+np.rint(a*10).astype('<u2').tobytes())
           print(f'USGS 3DEP heightfield: {a.min():.1f} to {a.max():.1f} metres; {a.size:,} samples')
           LBU_SOURCE_EOF
-          cat > README.txt <<'LBU_SOURCE_EOF'
-          LEBANON UNLIMITED 0.5.1 - WORLD EDITION / PSP 3000
-          Original offline driving prototype, not a commercial-quality finished game.
-          
-          INSTALL: Extract Lebanon_Unlimited_v051_PSP; copy the entire PSP folder to the
-          Memory Stick root. In PSP/GAME/LebanonUnlimited051 keep EBOOT.PBP, world.dat,
-          surfaces.rgba and signals.dat together. terrain.dat is included if USGS elevation
-          retrieval succeeds. No radio, walking, career, or internet in the game.
-          Do not mix 0.4 and 0.5 world files: the binary map format changed to LBU2.
-          
-          CONTROLS: Menu Up/Down selects row; Left/Right or X changes setting; SELECT
-          switches Blair area/downtown; START begins. Analog or D-pad left/right steer;
-          X accelerates; Square brakes/reverses in auto; Circle handbrake; Triangle
-          changes chase/hood camera; L/R turn signals; D-pad up/down manual gears;
-          SELECT full map; START pause and saves garage settings/mileage; paused Square
-          resets drive and Circle returns to menu. HOME opens the PSP exit menu.
-          
-          NEW IN 0.5: 16 original procedural materials in a 512x512 atlas; oriented
-          mapped building footprints (approximated by rotated rectangular bounds), four
-          architectural types, facade details, varied roofs, sidewalks on selected roads,
-          roadside poles, tree variants, sculpted vehicle body shells, differentiated car
-          shapes and engine tones, instrument gauges, three rim finishes and engine tune
-          settings, local traffic following connected road segments with basic one-way
-          rules and following distance, mapped signal points with simulated timings,
-          traffic collision, and persistent garage settings. Terrain.dat is a 1024x1024
-          USGS-derived heightfield if downloaded successfully; HUD says 3DEP or FLAT.
-          OSM building shapes, road widths, lanes and speed limits are approximations;
-          where missing, generic geometry/values are used. Traffic is simplified, not
-          real-world signal timing or a full traffic law simulator. No exact landmark
-          facades, real photographic materials, police, fuel station refills, route GPS,
-          full suspension simulation or guaranteed 30 FPS. The actual map remains the
-          approved approximate 25 x 25 km rectangle (local geographic projection).
-          
-          The game build enforces a 2,000,000,000 byte installed size ceiling. No padding.
-          Build logs report actual map counts, terrain status and installed byte count.
-          Host tests use a synthetic fixture and PSP API mocks, not PSP emulation.
-          Real map, PSP SDK build, GPU/audio performance and visual quality need hardware
-          validation. No new firmware or settings changes required.
-          
-          DATA: OpenStreetMap contributors, ODbL 1.0. Raw local OSM PBF, converted JSON,
-          converter, and provenance are provided in the map-source artifact. See
-          https://www.openstreetmap.org/copyright and https://opendatacommons.org/licenses/odbl/1-0/.
-          Terrain: USGS 3DEP bare-earth DEM (public domain), when downloaded. See
-          https://www.usgs.gov/3d-elevation-program and https://elevation.nationalmap.gov/.
-          Materials and vehicle meshes are generated from original source code.
+          cat > traffic.h <<'LBU_SOURCE_EOF'
+          /* Local offline traffic: follow connected OSM segments, no route search across the whole map. */
+          #define TRAFFIC_MAX 16
+          #define SIGNAL_MAX 4096
+          typedef struct {float x,z;} SignalPoint;
+          static SignalPoint signals[SIGNAL_MAX];static unsigned signal_count;
+          static int traffic_density=2;
+          typedef struct {Road r;float t,vel,heading,x,z;int active,kind,dir;} Traffic;
+          static Traffic ai[TRAFFIC_MAX];static unsigned rng_state=91357;static float simtime,traffic_clock;
+          static unsigned random_u(void){rng_state=rng_state*1664525u+1013904223u;return rng_state;}
+          static void signals_load(void){FILE*f=asset_open("signals.dat","rb");if(!f)return;unsigned n=0;if(fread(&n,4,1,f)==1&&n<=SIGNAL_MAX)signal_count=fread(signals,sizeof(SignalPoint),n,f);fclose(f);}
+          static int light_green(unsigned i,float hd){int phase=((int)(simtime+((i*7)%37)))%44;int northsouth=fabsf(cosf(hd))>=fabsf(sinf(hd));return northsouth?phase<20:phase>=22&&phase<42;}
+          static int red_ahead(float X,float Z,float hd,float limit){float si=sinf(hd),co=cosf(hd);for(unsigned i=0;i<signal_count;i++){float dx=signals[i].x-X,dz=signals[i].z-Z;float along=dx*si+dz*co,side=dx*co-dz*si;if(along>1&&along<limit&&fabsf(side)<7&&!light_green(i,hd))return 1;}return 0;}
+          static float segment_len(const Road*r){return hypotf(r->ex-r->x,r->ez-r->z);}
+          static void ai_position(Traffic*a){float dx=a->r.ex-a->r.x,dz=a->r.ez-a->r.z,len=segment_len(&a->r);if(len<.1f)return;float f=a->dir>0?a->t:1-a->t;a->heading=atan2f(dx*a->dir,dz*a->dir);float lane=a->r.width>=5?a->r.width*.23f:0;/* right of travel */a->x=a->r.x+dx*f-dz*a->dir/len*lane;a->z=a->r.z+dz*f+dx*a->dir/len*lane;}
+          static int ai_next(Traffic*a){float X=a->dir>0?a->r.ex:a->r.x,Z=a->dir>0?a->r.ez:a->r.z;Road *pick=0;int dir=1;float best=-1e9f;
+           for(int k=0;k<9;k++)for(unsigned i=0;i<tiles[k].nr;i++){Road*r=&tiles[k].roads[i];if(!memcmp(r,&a->r,sizeof(Road)))continue;for(int d=-1;d<=1;d+=2){if((r->flags&1)&&d<0)continue;if((r->flags&2)&&d>0)continue;float dx=(d>0?r->x:r->ex)-X,dz=(d>0?r->z:r->ez)-Z;if(dx*dx+dz*dz>.16f)continue;float h=atan2f((r->ex-r->x)*d,(r->ez-r->z)*d);float align=cosf(h-a->heading);float val=align*2+(random_u()%100)*.005f;if(val>best){best=val;pick=r;dir=d;}}}
+           if(!pick)return 0;
+           a->r=*pick;a->dir=dir;a->t=0;return 1;}
+          static int ai_spawn(Traffic*a){for(int attempt=0;attempt<80;attempt++){int k=random_u()%9;if(!tiles[k].nr)continue;Road*r=&tiles[k].roads[random_u()%tiles[k].nr];float d=sq((r->x+r->ex)*.5f-x)+sq((r->z+r->ez)*.5f-z);if(d<65*65||d>240*240||r->width<5)continue;*a=(Traffic){.r=*r,.t=.5f,.vel=r->mph*.32f,.kind=(int)(random_u()%6),.dir=(r->flags&1)?1:(r->flags&2)?-1:(random_u()&1)?1:-1,.active=1};ai_position(a);for(int j=0;j<TRAFFIC_MAX;j++)if(&ai[j]!=a&&ai[j].active&&sq(ai[j].x-a->x)+sq(ai[j].z-a->z)<14*14){a->active=0;break;}if(a->active)return 1;}return 0;}
+          static void traffic_reset(void){memset(ai,0,sizeof(ai));traffic_clock=0;}
+          static void traffic_step(float dt){simtime+=dt;traffic_clock+=dt;int limit=traffic_density==0?0:traffic_density==1?6:TRAFFIC_MAX;
+           for(int i=0;i<TRAFFIC_MAX;i++){Traffic*a=&ai[i];if(i>=limit){a->active=0;continue;}if(!a->active||sq(a->x-x)+sq(a->z-z)>320*320){a->active=0;if(traffic_clock>.35f)ai_spawn(a);continue;}
+           float target=clamp(a->r.mph*.447f,3,32);if(red_ahead(a->x,a->z,a->heading,8+a->vel*a->vel/9))target=0;
+           for(int j=-1;j<limit;j++){if(j==i||(j>=0&&!ai[j].active))continue;float dx=(j<0?x:ai[j].x)-a->x,dz=(j<0?z:ai[j].z)-a->z;float f=dx*sinf(a->heading)+dz*cosf(a->heading),s=dx*cosf(a->heading)-dz*sinf(a->heading);if(f>0&&f<5+a->vel*1.4f&&fabsf(s)<2.5f)target=fminf(target,fmaxf(0,(f-5)*.8f));}
+           a->vel+=clamp(target-a->vel,-5*dt,2.4f*dt);float remain=a->vel*dt;for(int q=0;q<4&&remain>0;q++){float len=segment_len(&a->r);if(len<.1f){a->active=0;break;}float left=(1-a->t)*len;if(remain<left){a->t+=remain/len;remain=0;}else{remain-=left;if(!ai_next(a)){a->active=0;break;}}}if(a->active)ai_position(a);
+           }if(traffic_clock>.35f)traffic_clock=0;
+          }
+          static int traffic_hit(float X,float Z){for(int i=0;i<TRAFFIC_MAX;i++)if(ai[i].active&&sq(ai[i].x-X)+sq(ai[i].z-Z)<2.4f*2.4f)return 1;return 0;}
           LBU_SOURCE_EOF
-          cat > tests/pspctrl.h <<'LBU_SOURCE_EOF'
-          #include "mock.h"
-          LBU_SOURCE_EOF
-          cat > tests/pspkernel.h <<'LBU_SOURCE_EOF'
-          #include "mock.h"
-          LBU_SOURCE_EOF
-          cat > tests/test.c <<'LBU_SOURCE_EOF'
-          #define main psp_main
-          #include "../game.c"
-          #undef main
-          #include <assert.h>
-          int main(void){
-           assert(sizeof(Header)==24&&sizeof(Road)==76&&sizeof(Building)==32&&sizeof(Index)==16);
-           assert(openmap(0));signals_load();reset_drive();assert(mode==1&&isfinite(x)&&isfinite(z));assert(strstr(roadname,"Blair")!=0);
-           init_atlas();assert(atlas[32*512+32]==C(255,255,255));draw_world();assert(nearbyb==1&&drawnb==1);assert(sizeof(Vertex)==24&&sizeof(HudVertex)==16);
-           nh=0;text(0,0,1,"F",C(255,255,255));assert(nh>0);int left=0,right=0;for(int i=0;i<nh;i++){if(hudv[i].y>=3&&hudv[i].y<=6){if(hudv[i].x==1)left++;if(hudv[i].x==6)right++;}}assert(left>right);
-           heightfield=malloc(DEM_N*DEM_N*2);assert(heightfield);for(int j=0;j<DEM_N;j++)for(int i=0;i<DEM_N;i++)heightfield[j*DEM_N+i]=1000+i+j;realterrain=1;assert(fabsf(elevation(WORLD*.5f,WORLD*.5f)-202.3f)<.02f);assert(isfinite(elevation(WORLD,WORLD)));draw_world();assert(nv>0&&nv<=MAXV);for(int i=0;i<nv;i++)assert(isfinite(worldv[i].y));realterrain=0;free(heightfield);heightfield=0;
-           traffic_density=2;for(int i=0;i<100;i++)traffic_step(.05f);int count=0;for(int i=0;i<TRAFFIC_MAX;i++)if(ai[i].active){count++;assert(ai[i].t>=0&&ai[i].t<=1);assert(isfinite(ai[i].x));}assert(count>0);draw_world();assert(nv<=MAXV);
-           traffic_density=0;traffic_reset();float initialz=z;
-           for(int i=0;i<1200;i++){drive(1.f/60,PSP_CTRL_CROSS,128);assert(isfinite(speed)&&fuel>=0&&x>=0&&x<=WORLD&&z>=0&&z<=WORLD);if(i%30==0){draw_world();assert(nv>0&&nv<=MAXV);nh=0;hud();assert(nh>0&&nh<=MAXV);}}
-           assert(odo>0&&fuel<55&&fabsf(z-initialz)>10);nh=0;map_draw();assert(nh>0&&nh<=MAXV);nh=0;menu_draw();assert(nh>0&&nh<=MAXV);
-           for(int c=0;c<6;c++){carid=c;reset_drive();manual=0;for(int i=0;i<600;i++)drive(1.f/60,PSP_CTRL_CROSS,128);assert(speed>0);for(int i=0;i<600;i++)drive(1.f/60,PSP_CTRL_SQUARE,128);assert(speed<1);draw_world();assert(nv>0&&nv<=MAXV);}
-           carid=4;wheelstyle=2;tune=1;settings_save();carid=0;wheelstyle=0;tune=0;settings_load();assert(carid==4&&wheelstyle==2&&tune==1);remove("garage.txt");
-           printf("Host tests passed: map records, all six cars, terrain sampling, AI traffic, garage persistence, font and bounded render geometry.\n");return 0;
+          cat > ui.h <<'LBU_SOURCE_EOF'
+          /* Compact dashboard and garage. 480x272; geometry uses the corrected font. */
+          static void gauge(float X,float Y,float R,float value,float max,const char*label,uint32_t col){
+           for(int i=0;i<27;i++){float a=(135+i*10)*PI/180,b=(145+i*10)*PI/180;line2(X+cosf(a)*R,Y+sinf(a)*R,X+cosf(b)*R,Y+sinf(b)*R,3,C(43,55,66));if((i%3)==0)line2(X+cosf(a)*(R-7),Y+sinf(a)*(R-7),X+cosf(a)*(R-1),Y+sinf(a)*(R-1),2,white);}
+           float a=(135+270*clamp(value/max,0,1))*PI/180;line2(X,Y,X+cosf(a)*(R-7),Y+sinf(a)*(R-7),2,col);rect(X-2,Y-2,4,4,white);text(X-14,Y+12,1,label,dim);
+          }
+          static void hud(void){char buf[100];
+           rect(0,0,W,20,C(19,26,33));rect(0,19,W,1,C(62,125,152));snprintf(buf,sizeof(buf),"%s",roaddist>roadwidth*.6f+1?"OFF ROAD":roadname);buf[42]=0;text(8,6,1,buf,white);snprintf(buf,sizeof(buf),"LIM %.0f MPH",roadmph);text(390,6,1,buf,white);
+           /* instruments leave the majority of the road view clear */
+           rect(0,197,150,75,C(17,23,31));rect(0,197,150,2,C(66,120,147));gauge(36,232,27,fabsf(speed)*2.236936f,160,"MPH",accent);gauge(106,232,27,rpm,7500,"RPM",C(225,81,49));snprintf(buf,sizeof(buf),"%03.0f",fabsf(speed)*2.236936f);text(25,225,1,buf,white);snprintf(buf,sizeof(buf),"%c",gear==0?'R':'0'+gear);text(102,225,1,buf,white);
+           rect(151,244,329,28,C(17,23,31));snprintf(buf,sizeof(buf),"FUEL %02.0fL  DMG %d%%  TRIP %.1f MI",fuel,damage,odo);text(158,248,1,buf,white);rect(158,260,70,4,C(55,62,65));rect(158,260,70*fuel/55,4,fuel<8?C(226,70,48):C(78,171,132));snprintf(buf,sizeof(buf),"%s  B:%d/%d",realterrain?"3DEP":"FLAT",drawnb,nearbyb);text(240,259,1,buf,dim);
+           if(turn_signal&&((int)(simtime*3)&1))text(156,225,2,turn_signal==1?"< L":"R >",accent);
+           rect(375,25,100,91,C(20,27,31));rect(375,25,100,2,C(62,125,152));float scale=.23f;for(int k=0;k<9;k++)for(unsigned i=0;i<tiles[k].nr;i++){Road*r=&tiles[k].roads[i];float a=425+(r->x-x)*scale,b=71+(r->z-z)*scale,c=425+(r->ex-x)*scale,d=71+(r->ez-z)*scale;if(a>378&&a<472&&b>28&&b<113&&c>378&&c<472&&d>28&&d<113)line2(a,b,c,d,1,r->width>8?white:dim);}
+           for(int i=0;i<TRAFFIC_MAX;i++)if(ai[i].active){float a=425+(ai[i].x-x)*scale,b=71+(ai[i].z-z)*scale;if(a>380&&a<470&&b>30&&b<111)rect(a,b,2,2,C(225,145,60));}
+           line2(425,71,425+8*sinf(heading),71+8*cosf(heading),3,accent);rect(423,69,4,4,accent);text(379,29,1,"N",white);
+           for(unsigned i=0;i<station_count;i++){float a=425+(stations[i].x-x)*scale,b=71+(stations[i].z-z)*scale;if(a>380&&a<470&&b>30&&b<111)rect(a-1,b-1,3,3,C(91,210,150));}
+           if(service_notice>0)text(160,46,1,"TANK REFILLED",C(91,210,150));
+           else if(station_nearest>=0&&station_distance<35&&fabsf(speed)<.5f)text(160,46,1,"TRIANGLE: REFUEL",C(91,210,150));
+           else if(fuel<8&&station_nearest>=0){snprintf(buf,sizeof(buf),"FUEL %.1f MI AWAY",station_distance/1609.344f);text(160,46,1,buf,C(245,167,74));}
+           if(red_ahead(x,z,heading,30))text(160,27,1,"RED SIGNAL AHEAD",C(255,113,92));
+          }
+          static void menu_draw(void){
+           rect(0,0,W,H,C(14,21,29));rect(0,0,W,43,C(23,42,55));rect(0,42,W,2,C(75,144,164));text(14,8,2,"LEBANON UNLIMITED",white);text(16,29,1,"FREE DRIVE  /  TOURING EDITION 0.7",accent);
+           const char*rows[]={"VEHICLE","PAINT","TRANSMISSION","TIME","ROAD GRIP","FUEL","DAMAGE","TRAFFIC","WHEELS","ENGINE TUNE","START FREE DRIVE"};char vals[11][40];snprintf(vals[0],40,"%s",cars[carid].name);snprintf(vals[1],40,"%s",paintid<0?"FACTORY":paintname[paintid]);snprintf(vals[2],40,"%s",manual?"MANUAL":"AUTO");snprintf(vals[3],40,"%s",night?"NIGHT":"DAY");snprintf(vals[4],40,"%s",weather?"WET":"DRY");snprintf(vals[5],40,"%s",consume?"ON":"OFF");snprintf(vals[6],40,"%s",damageon?"ON":"OFF");snprintf(vals[7],40,"%s",traffic_density==0?"OFF":traffic_density==1?"LIGHT":"NORMAL");snprintf(vals[8],40,"%s",wheelstyle==0?"ALLOY":wheelstyle==1?"GRAPHITE":"GOLD");snprintf(vals[9],40,"%s",tune==0?"STOCK":tune==1?"SPORT":"TRACK");strcpy(vals[10],"PRESS X");
+           for(int i=0;i<11;i++){int y=50+i*17;if(i==menu){rect(8,y-3,464,16,C(36,67,82));rect(8,y-3,3,16,accent);}else if(i%2==0)rect(8,y-3,464,16,C(23,34,43));text(17,y,1,rows[i],i==menu?accent:white);text(205,y,1,vals[i],white);}
+           text(16,239,1,spawnmode?"SELECT: DOWNTOWN  /  START: DRIVE":"SELECT: BLAIR AREA  /  START: DRIVE",dim);snprintf(vals[0],40,"%s  %.1f MI",realterrain?"REAL ELEVATION":"FLAT TERRAIN",lifetime_miles);text(16,252,1,vals[0],dim);text(254,252,1,"TRIANGLE: GARAGE PREVIEW",accent);
           }
           LBU_SOURCE_EOF
-          cat > tests/pspdisplay.h <<'LBU_SOURCE_EOF'
-          #include "mock.h"
+          cat > vehicles.h <<'LBU_SOURCE_EOF'
+          /* Sculpted body shell: six distinct proportions; mesh strips with bevels and
+           * smooth color gradients. Cabin, bumpers, lamps and wheels are separate. */
+          static Vertex bodypt(float a,float b,float c,uint32_t col){return carpoint(a,b,c,col);}
+          static void body_shell(const Car*c,uint32_t color){
+           float l=c->length*.5f,w=c->width*.5f,h=c->height;int pickup=carid==2,suv=carid==5,exotic=carid==4;
+           const float stations[]={-1,-.94f,-.76f,-.48f,-.12f,.28f,.50f,.76f,.94f,1};
+           float broad[]={.78f,.91f,1,.99f,.94f,.96f,1,.98f,.89f,.74f};
+           float top[]={.50f,.56f,.59f,.61f,.61f,.60f,.58f,.55f,.49f,.45f};
+           if(pickup||suv){for(int i=0;i<10;i++){broad[i]=i==0||i==9?.91f:.99f;top[i]=pickup?.60f:.59f;}}
+           if(exotic){for(int i=0;i<10;i++){top[i]*=.91f;broad[i]*=i>4?.96f:1;}}
+           Vertex section[10][8];for(int i=0;i<10;i++){
+            float z0=l*stations[i],w0=w*broad[i],hh=h*top[i],lower=.19f;
+            /* Wheel arch rises near front/rear axle positions; separate dark tire wells. */
+            float arc=fabsf(fabsf(z0)-l*.64f);if(arc<.43f)lower=fmaxf(lower,.34f+sqrtf(fmaxf(0,.43f*.43f-arc*arc))*.55f);
+            float xs[8]={-.78f,-.99f,-1,-.78f,.78f,1,.99f,.78f};float ys[8]={lower,h*.36f,hh-.08f,hh,hh,hh-.08f,h*.36f,lower};
+            float brightness[8]={.57f,.75f,.96f,1.0f,.96f,.86f,.64f,.54f};
+            for(int j=0;j<8;j++)section[i][j]=bodypt(w0*xs[j],ys[j],z0,shade(color,brightness[j]));
+           }
+           for(int i=0;i<9;i++)for(int j=0;j<7;j++)material_quad(section[i][j],section[i+1][j],section[i+1][j+1],section[i][j+1],12);
+           for(int i=0;i<10;i+=9){Vertex center=bodypt(0,h*.38f,l*stations[i],shade(color,.8f));for(int j=0;j<7;j++)tri(center,section[i][j],section[i][j+1]);}
+          }
           LBU_SOURCE_EOF
           cat > tests/buildings.json <<'LBU_SOURCE_EOF'
           {"elements": [{"id": 3, "tags": {"building": "yes"}, "geometry": [{"lat": 36.208, "lon": -86.3003}, {"lat": 36.208, "lon": -86.3002}, {"lat": 36.2081, "lon": -86.3002}, {"lat": 36.2081, "lon": -86.3003}]}]}
           LBU_SOURCE_EOF
-          cat > tests/pspgum.h <<'LBU_SOURCE_EOF'
-          #include "mock.h"
-          LBU_SOURCE_EOF
-          cat > tests/roads.json <<'LBU_SOURCE_EOF'
-          {"elements": [{"id": 1, "tags": {"highway": "residential", "name": "Blair Lane", "maxspeed": "25 mph"}, "geometry": [{"lat": 36.22, "lon": -86.3}, {"lat": 36.2, "lon": -86.3}, {"lat": 36.18, "lon": -86.3}]}, {"id": 2, "tags": {"highway": "primary", "name": "Test cross street"}, "geometry": [{"lat": 36.208, "lon": -86.31}, {"lat": 36.208, "lon": -86.28}]}]}
-          LBU_SOURCE_EOF
-          cat > tests/pspgu.h <<'LBU_SOURCE_EOF'
-          #include "mock.h"
-          LBU_SOURCE_EOF
-          cat > tests/pspaudio.h <<'LBU_SOURCE_EOF'
-          #include "mock.h"
+          cat > tests/fuel.json <<'LBU_SOURCE_EOF'
+          [{"lat": 36.20806, "lon": -86.3}]
           LBU_SOURCE_EOF
           cat > tests/mock.h <<'LBU_SOURCE_EOF'
           #ifndef MOCK_H
@@ -715,6 +1447,7 @@ jobs:
           #define GU_GEQUAL 2
           #define GU_DEPTH_TEST 3
           #define GU_CULL_FACE 4
+          #define GU_FOG 8
           #define GU_TEXTURE_2D 5
           #define GU_CLIP_PLANES 6
           #define GU_SMOOTH 7
@@ -731,16 +1464,109 @@ jobs:
           #define GU_TRANSFORM_3D 16
           #define GU_TRANSFORM_2D 32
           typedef unsigned SceSize;
-          typedef struct {unsigned Buttons;unsigned char Lx;} SceCtrlData;
+          typedef struct {unsigned Buttons;unsigned char Lx,Ly;} SceCtrlData;
           typedef struct {float x,y,z;} ScePspFVector3;
           #define STUB(n) static inline int n(){return 0;}
-          STUB(sceGuTexMode) STUB(sceGuTexImage) STUB(sceGuTexFunc) STUB(sceGuTexFilter) STUB(sceGuTexWrap) STUB(sceGuTexScale) STUB(sceGuTexOffset) STUB(sceKernelExitGame) STUB(sceKernelCreateCallback) STUB(sceKernelRegisterExitCallback) STUB(sceKernelSleepThreadCB) STUB(sceKernelCreateThread) STUB(sceKernelStartThread) STUB(sceAudioChReserve) STUB(sceAudioOutputBlocking) STUB(sceAudioChRelease) STUB(sceGuInit) STUB(sceGuStart) STUB(sceGuDrawBuffer) STUB(sceGuDispBuffer) STUB(sceGuDepthBuffer) STUB(sceGuOffset) STUB(sceGuViewport) STUB(sceGuDepthRange) STUB(sceGuScissor) STUB(sceGuEnable) STUB(sceGuDepthFunc) STUB(sceGuDisable) STUB(sceGuShadeModel) STUB(sceGuFinish) STUB(sceGuSync) STUB(sceDisplayWaitVblankStart) STUB(sceGuDisplay) STUB(sceGuClearColor) STUB(sceGuClearDepth) STUB(sceGuClear) STUB(sceGuDepthMask) STUB(sceGumMatrixMode) STUB(sceGumLoadIdentity) STUB(sceGumPerspective) STUB(sceGumLookAt) STUB(sceKernelDcacheWritebackRange) STUB(sceGumDrawArray) STUB(sceGuDrawArray) STUB(sceGuSwapBuffers) STUB(sceCtrlSetSamplingMode) STUB(sceCtrlPeekBufferPositive) STUB(sceGuTerm)
+          STUB(sceGuFog) STUB(sceGuTexMode) STUB(sceGuTexImage) STUB(sceGuTexFunc) STUB(sceGuTexFilter) STUB(sceGuTexWrap) STUB(sceGuTexScale) STUB(sceGuTexOffset) STUB(sceKernelExitGame) STUB(sceKernelCreateCallback) STUB(sceKernelRegisterExitCallback) STUB(sceKernelSleepThreadCB) STUB(sceKernelCreateThread) STUB(sceKernelStartThread) STUB(sceAudioChReserve) STUB(sceAudioOutputBlocking) STUB(sceAudioChRelease) STUB(sceGuInit) STUB(sceGuStart) STUB(sceGuDrawBuffer) STUB(sceGuDispBuffer) STUB(sceGuDepthBuffer) STUB(sceGuOffset) STUB(sceGuViewport) STUB(sceGuDepthRange) STUB(sceGuScissor) STUB(sceGuEnable) STUB(sceGuDepthFunc) STUB(sceGuDisable) STUB(sceGuShadeModel) STUB(sceGuFinish) STUB(sceGuSync) STUB(sceDisplayWaitVblankStart) STUB(sceGuDisplay) STUB(sceGuClearColor) STUB(sceGuClearDepth) STUB(sceGuClear) STUB(sceGuDepthMask) STUB(sceGumMatrixMode) STUB(sceGumLoadIdentity) STUB(sceGumPerspective) STUB(sceGumLookAt) STUB(sceKernelDcacheWritebackRange) STUB(sceGumDrawArray) STUB(sceGuDrawArray) STUB(sceGuSwapBuffers) STUB(sceCtrlSetSamplingMode) STUB(sceCtrlPeekBufferPositive) STUB(sceGuTerm)
           static inline unsigned sceKernelGetSystemTimeLow(void){return 0;}
           #endif
           LBU_SOURCE_EOF
+          cat > tests/pspaudio.h <<'LBU_SOURCE_EOF'
+          #include "mock.h"
+          LBU_SOURCE_EOF
+          cat > tests/pspctrl.h <<'LBU_SOURCE_EOF'
+          #include "mock.h"
+          LBU_SOURCE_EOF
+          cat > tests/pspdisplay.h <<'LBU_SOURCE_EOF'
+          #include "mock.h"
+          LBU_SOURCE_EOF
+          cat > tests/pspgu.h <<'LBU_SOURCE_EOF'
+          #include "mock.h"
+          LBU_SOURCE_EOF
+          cat > tests/pspgum.h <<'LBU_SOURCE_EOF'
+          #include "mock.h"
+          LBU_SOURCE_EOF
+          cat > tests/pspkernel.h <<'LBU_SOURCE_EOF'
+          #include "mock.h"
+          LBU_SOURCE_EOF
+          cat > tests/roads.json <<'LBU_SOURCE_EOF'
+          {"elements": [{"id": 1, "tags": {"highway": "residential", "name": "Blair Lane", "maxspeed": "25 mph"}, "geometry": [{"lat": 36.22, "lon": -86.3}, {"lat": 36.2, "lon": -86.3}, {"lat": 36.18, "lon": -86.3}]}, {"id": 2, "tags": {"highway": "primary", "name": "Test cross street"}, "geometry": [{"lat": 36.208, "lon": -86.31}, {"lat": 36.208, "lon": -86.28}]}]}
+          LBU_SOURCE_EOF
+          cat > tests/test.c <<'LBU_SOURCE_EOF'
+          #define main psp_main
+          #include "../game.c"
+          #undef main
+          #include <assert.h>
+          static void test_new_features(void) {
+              unsigned total=0;
+              for(int c=0;c<6;c++) {
+                  const VehicleMesh *m=&vehicle_meshes[c];
+                  assert(m->np>500&&m->nf>1000);
+                  total+=m->nf;
+                  for(unsigned i=0;i<m->np;i++) {
+                      const MeshPoint *p=&m->points[i];
+                      assert(isfinite(p->x)&&isfinite(p->y)&&isfinite(p->z));
+                      assert(fabsf(p->x)<cars[c].width*.7f);
+                      assert(p->y>-.01f&&p->y<cars[c].height*1.1f);
+                      assert(fabsf(p->z)<cars[c].length*.55f);
+                      assert(p->light>=0&&p->light<=1.1f);
+                  }
+                  for(unsigned i=0;i<m->nf;i++) {
+                      const MeshFace *f=&m->faces[i];
+                      assert(f->a<m->np&&f->b<m->np&&f->c<m->np&&f->material<8);
+                  }
+                  carid=c;paintid=-1;use_detail_car=1;showroom_draw();
+                  assert(detail_mesh_triangles==m->nf);
+                  assert((unsigned)nv>m->nf*3&&nv<MAXV);
+                  for(int i=0;i<nv;i++) {
+                      assert(isfinite(worldv[i].x)&&isfinite(worldv[i].y)&&isfinite(worldv[i].z));
+                      assert(worldv[i].u>=0&&worldv[i].u<=1&&worldv[i].t>=0&&worldv[i].t<=1);
+                  }
+                  nh=0;showroom_hud();assert(nh>0&&nh<MAXV);
+                  showroom_update(0,PSP_CTRL_RIGHT,128,.016f);assert(carid==(c+1)%6);
+              }
+              assert(total==10640);
+              float a=-3,b=5,c=12,d=5;
+              assert(clip_line(&a,&b,&c,&d,0,0,10,10));
+              assert(fabsf(a)<.0001f&&fabsf(c-10)<.0001f);
+              a=-2;b=-2;c=-1;d=-1;assert(!clip_line(&a,&b,&c,&d,0,0,10,10));
+              nav_open();float start=cursor_x;
+              nav_update(PSP_CTRL_RIGHT,0,128,128,.1f);
+              assert(cursor_x>start);
+              nav_update(0,PSP_CTRL_CROSS,128,128,0);
+              assert(waypoint_active&&nav_distance()>0);
+              nav_update(0,PSP_CTRL_RTRIGGER,128,128,0);assert(map_zoom==2);
+              nh=0;nav_map_draw();assert(nh>0&&nh<MAXV);
+              nh=0;nav_hud();assert(nh>0);
+              nav_update(0,PSP_CTRL_SQUARE,128,128,0);assert(!waypoint_active);
+              carid=1;reset_drive();draw_world();assert(detail_mesh_triangles==vehicle_meshes[1].nf);
+              use_detail_car=0;draw_world();assert(detail_mesh_triangles==0);use_detail_car=1;
+              printf("New feature tests passed: %u indexed model triangles, wheel geometry, showroom, map clipping, waypoint state, render detail fallback.\n",total);
+          }
+          int main(void){
+           assert(sizeof(Header)==24&&sizeof(Road)==76&&sizeof(Building)==32&&sizeof(Index)==16);
+           assert(openmap(0));signals_load();reset_drive();assert(mode==1&&isfinite(x)&&isfinite(z));assert(strstr(roadname,"Blair")!=0);
+           stations_load();station_update(.1f);assert(station_count==1&&station_distance<35);fuel=1;assert(refuel()&&fuel==55);speed=4;assert(!refuel());speed=0;
+           init_atlas();assert(atlas[32*512+32]==C(255,255,255));draw_world();assert(nearbyb==1&&drawnb==1);assert(sizeof(Vertex)==24&&sizeof(HudVertex)==16);
+           nh=0;text(0,0,1,"F",C(255,255,255));assert(nh>0);int left=0,right=0;for(int i=0;i<nh;i++){if(hudv[i].y>=3&&hudv[i].y<=6){if(hudv[i].x==1)left++;if(hudv[i].x==6)right++;}}assert(left>right);
+           heightfield=malloc(DEM_N*DEM_N*2);assert(heightfield);for(int j=0;j<DEM_N;j++)for(int i=0;i<DEM_N;i++)heightfield[j*DEM_N+i]=1000+i+j;realterrain=1;assert(fabsf(elevation(WORLD*.5f,WORLD*.5f)-202.3f)<.02f);assert(isfinite(elevation(WORLD,WORLD)));draw_world();assert(nv>0&&nv<=MAXV);for(int i=0;i<nv;i++)assert(isfinite(worldv[i].y));realterrain=0;free(heightfield);heightfield=0;
+           traffic_density=2;for(int i=0;i<100;i++)traffic_step(.05f);int count=0;for(int i=0;i<TRAFFIC_MAX;i++)if(ai[i].active){count++;assert(ai[i].t>=0&&ai[i].t<=1);assert(isfinite(ai[i].x));}assert(count>0);draw_world();assert(nv<=MAXV);
+           traffic_density=0;traffic_reset();float initialz=z;
+           for(int i=0;i<1200;i++){drive(1.f/60,PSP_CTRL_CROSS,128);assert(isfinite(speed)&&fuel>=0&&x>=0&&x<=WORLD&&z>=0&&z<=WORLD);if(i%30==0){draw_world();assert(nv>0&&nv<=MAXV);nh=0;hud();assert(nh>0&&nh<=MAXV);}}
+           assert(odo>0&&fuel<55&&fabsf(z-initialz)>10);nh=0;map_draw();assert(nh>0&&nh<=MAXV);nh=0;menu_draw();assert(nh>0&&nh<=MAXV);
+           for(int c=0;c<6;c++){carid=c;reset_drive();manual=0;for(int i=0;i<600;i++)drive(1.f/60,PSP_CTRL_CROSS,128);assert(speed>0);for(int i=0;i<600;i++)drive(1.f/60,PSP_CTRL_SQUARE,128);assert(speed<1);draw_world();assert(nv>0&&nv<=MAXV);}
+           carid=4;wheelstyle=2;tune=1;settings_save();carid=0;wheelstyle=0;tune=0;settings_load();assert(carid==4&&wheelstyle==2&&tune==1);remove("garage.txt");
+           handling_reset();float yaw=handling_yaw(&cars[0],.02f,1,.8f,35,1);assert(yaw>0&&yaw<9.81f*.8f/35+.0001f);
+           test_new_features();
+           printf("Host tests passed: fuel service, friction-limited steering, map records, all six cars, terrain sampling, AI traffic, garage persistence, font and bounded render geometry.\n");return 0;
+          }
+          LBU_SOURCE_EOF
           printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAJAAAABQCAIAAAB5zGtbAAAIf0lEQVR4nO2ce1QUVRjAv1122WVZ3j7ANBcssTCgTZOOz4TwwQFOYKiEmsfO6UQvMTNTIzHTMkE9GicsjaQ8mOZRBFI8Wmg+jg9AJTKJdgVDeS6LorC77PbH4DTtLrs7u/O4E/M7/DH73bl37ny/vd+Mw4ggIOQp4OEOQrYnwEMOFoSVF+9vrbv6Zc5Gq3Hiz7Efv7dsavz90rmyw0tff9Ws+/ZNH2M75OfmWA7b8ueVyKfCsMiOz9e31l0tyNuG76OMGJufm3P9wi93blT+cbF8z5dbxz8dQWoExkBuhR04XDJoVDj2MyP5Zcum2OQ0xcgRa5a/PScxDm+Se3omzorFtmdETxsU4G82rEAgWL/6PatHjJ8ZU7q/IHrKpPfXbhj9zOSMVVlTJ0YV7/s2KX6WgyMwCXLC7FJdc/32nWYAUEaMxYPJCbNlMo82TUf9rUaxSDQvKcGsl9FojBqvjIuNNotLpZLN6zNFbm67vis8XFrWefde6fGTubv2uLkJP1+3xlMmszsCw3BPWNiY0UGBQwDgctU1PLhgbhIAHPmp7FDJUQBIS0ky63Wo5JhOr1+7MkMsEhHj4yIjAvx8AaD8zHk8+MvpcwDg4+0VNe5puyMwDHLC5iTG4ZerdR+8a9lUXnJALBJVXKk+dqIci4eNGY1dXQ4WHz1YfBQAHgtRRI1XEvuq62/tKigMHvnokgXziPHBD4tnW7sGD7Zp+raJpbW/ERgGOWHEa1jmxmzLptBxUy5UVCkjxu7c+ikWXzA3GQDuNLWcv1hRXXO9tk6FB4lk78jTdGjfffM1X29vPNja3o5tBPj74cEAv77t1rZ2uyMwDHLC7NKm6ThZfgYAJkU9CwASiQS7+wgcOri5tqq17urjo4IBIHFWrLeXnNixQ9uZ88VOP1+f2OlT8ODFyivtHR0AMHViFB6cNvk5ANB23j1/qdLuCAzDPWEBfr7Tp04EgMpr1QAQPzPG18f7XlfXsDHPYOty8GMRzS2tUqkkOWG2Wd9dBYXq+gah8N+z7u7uee/D9b29xiVp8xJnx3rJ5bNink9fstBoNK7M2th1/77dERiGtQMTr1U3Lp+yG8ebrp078UhQYOHBotcyVgJAWsqLAHCi/IxOr8d2M5lMx06eAmtVUafXZ322xSx4uLQsbu7Cn389uylrdW3F6a2fZp0+eyFh/uL9h4otp211BCYR8I+muAX3SuIAhxfGMXhhHIMXxjF4YRyDzcdivl5up/JG1Kh081Y3AkDO0iExz8rmr7n9d4vhVN4IAHhjU9PpqgcvTPDMfmdwzl5NfrHWrIvZINg2AHx1SLv9Bw0ArFzknzrDGwDGL7rpIRViewYPE3tIBMSZVN7oeSe7GeuLYTRCZJoaH1BvMHV2Gav/6sk7qK2u62EoQdZAeoUtS/V37l+oydPlYpFAJhUmTJFbtk5YfDM8Vb37iBYAVmxvCU9VL1p7G2uqUenCU9XhqerINDW+f41KN2FxfcaW5pBh7t9kBj4R7O7MnCgCXWGqRr0iSJQ0zYtsx+s3dT6ewhcmyOIne4pFgtoGneuTMfSaqm70bCvUSMSCl6JJT4lC2CyJtmloMlz4rTt9ju+2Qo39vQk0t/feajLMj/WWewh/Ots1fAiJc3wy2P3qXgUAEKsuTn2THgBGDBGTmg+1sLnCenRGABC59X3ENrp7jPgOuT92SCWChXGkH40XlnVGPC4ZNVy87/hdUh3xkmhpCwAUQWIAaGjWk50PhbC5wh70mP5s0I0MEoc8Ir73wBgWItF09tY3GTw9+r5Gms7e3UXat+f6We2uDFUAgJcMAEAmdVeGKrBtH7mHodejsQW6dSARB8llAACRo0dK3f/dEwAAtI5PVeQmCAtxfyvFT6c37T9B7ktALSyXxBU7Wlcs8CvIChIKobZev2Vvu95gIu5QUNqZEuMVGPCfeeKFCwBW5Vofub84zlB/H8sgceTp6Q2G3r7gxfxHtV3G3/7Svb+j5XcVBRdFp+Hkw9+HS4QCKv5QUzUUM3BPmG1b+R/95+MrWfYH5JYzdG/rrULh2qJ1TPrgkjD6MsshZ5wRRndOueKMG8KYySYnnKH7pAOD4SRih0P5NgTpFcbWVx7lpYauMCeyZnZPbzVC39GZAVFhKOQLhTlYgqIwdDKFzkxwkBOGWo5Qmw9aj6ZIZWdOxieuH/HAltWO7IbOfSNCwsja2rxulesHXZ65gVvOUCmJbFWezetWObhSEamNSAgjmwuqlhdZUHDGvjDWbTm+yAABZywLY/38MTjkjE1hTpw5fcWQK85YE4aULSdgyxkLt/W2TzV1WU5/TTrTA7qFLc/c4C7wsIzvzVnWXxeGb/eZFmbDFqYqt0hltfXV+ECapmTJ10fumEXSE4Khf21MOmP092F2y0h/tsBaEpkkt0iFObOKMlTBmDPmrmF2K6ENWyiQW6SyUa4Zu6QxJAyR23daYeYcmRA2EGxhMHCmtAsbOLYw6D5feoUNNFsYtJ41jcIGpi0M+s6dLmED2RYGTRmgRRhvC4OOPFAvjLdFhPJsUCyMt2UJtTmhUhhvqz8ozAxlwnhbtqEqPxQ8/OVVOQgl/9PC1RXG2yKLixlzSRhvyzlcyZvzwnhbruB09py8htFt62jTVts7zBy6lFsHssS5X3s6s8L4tUUVTmSStDDeFrWQzSc5YbwtOiCVVRJvTdFtC/HXOtITgm287OY6Dl7PHF1hzKwtG28msQsDE3Mwww6tMCYroY03k1iE1rVFxO46sy8M2euW038hwJG/GMYitp3ZKYnI2vofYzvntoTxttjCRuatl0T0VTldDzEQr4o4luXRygpD39bAwdKFuTDeFmqYGRHaaONBBKIXodUoD2rgdoRmnzmBi3cclIzAPJgjIXDN1kBGGar4BxuHRmq2rv8JAAAAAElFTkSuQmCC' | base64 -d > ICON0.PNG
       - name: Generate original high-resolution material atlas
-        run: python3 make_assets.py
+        run: |
+          python3 make_assets.py
+          python3 make_vehicle_meshes.py
+          wc -l vehicle_mesh_data.h
       - name: Host smoke tests (synthetic data and PSP API mocks)
         shell: bash
         run: |
@@ -772,6 +1598,7 @@ jobs:
           python3 import_map.py --osm lebanon.osm
           test -s world.dat
           test -s signals.dat
+          test -s fuel.dat
       - name: Import real USGS elevation (optional if server unavailable)
         shell: bash
         run: |
@@ -786,19 +1613,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dest=release/PSP/GAME/LebanonUnlimited051
+          dest=release/PSP/GAME/LebanonUnlimited07
           mkdir -p "$dest" map-source
-          cp EBOOT.PBP world.dat surfaces.rgba signals.dat README.txt "$dest/"
-          cp import_map.py terrain_import.py roads.json buildings.json lights.json lebanon.osm.pbf README.txt map-source/
+          cp EBOOT.PBP world.dat surfaces.rgba signals.dat fuel.dat README.txt "$dest/"
+          cp import_map.py terrain_import.py roads.json buildings.json lights.json fuel.json lebanon.osm.pbf README.txt map-source/
           if [ -f terrain.dat ]; then cp terrain.dat "$dest/"; cp terrain.tif map-source/; fi
           python3 -c 'from pathlib import Path; total=sum(p.stat().st_size for p in Path("release").rglob("*") if p.is_file()); print("Installed game bytes:",total); assert total <= 2_000_000_000, "Game exceeds 2 GB"'
       - uses: actions/upload-artifact@v6
         with:
-          name: Lebanon_Unlimited_v051_PSP
+          name: Lebanon_Unlimited_v07_PSP
           path: release/
           if-no-files-found: error
       - uses: actions/upload-artifact@v6
         with:
-          name: Lebanon_Unlimited_v051_Map_Source
+          name: Lebanon_Unlimited_v07_Map_Source
           path: map-source/
           if-no-files-found: error
